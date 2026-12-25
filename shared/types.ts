@@ -1,3 +1,6 @@
+import type { OrderStatus } from './lifecycle.js';
+export type { OrderStatus } from './lifecycle.js';
+
 export interface Product {
   id: number;
   name: string;
@@ -19,7 +22,8 @@ export interface OrderItem {
 
 export interface Order {
   id: number;
-  status: 'confirmed';
+  status: OrderStatus;
+  history: { status: OrderStatus; changedAt: string }[];
   createdAt: string;
   subtotalCents: number;
   totalCents: number;

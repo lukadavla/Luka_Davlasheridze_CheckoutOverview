@@ -7,6 +7,6 @@ export default defineConfig({
   plugins: [react()],
   build: { outDir: '../dist', emptyOutDir: true },
   server: {
-    fs: { allow: [resolve('src'), resolve('node_modules')] },
+    fs: { allow: [resolve('src'), resolve('shared'), resolve('node_modules')] },
   },
 });

@@ -25,7 +25,7 @@ test('edits quantities, restores the bag after a refresh and places an order', a
   await bag.getByRole('button', { name: 'Decrease Moss Lounge Chair quantity' }).click();
   await expect(bag).not.toContainText(/\$1,?298/);
   await bag.getByRole('button', { name: 'Place order' }).click();
-  await expect(page.getByRole('heading', { name: 'Order confirmed' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Order placed' })).toBeVisible();
 });
 
 test('removes the last item and prevents empty checkout', async ({ page }) => {
@@ -51,7 +51,7 @@ test('recovers the original order after a lost checkout response', async ({ page
   await page.reload();
   await openBag(page);
   await bag.getByRole('button', { name: 'Retry checkout' }).click();
-  await expect(page.getByRole('heading', { name: 'Order confirmed' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Order placed' })).toBeVisible();
   const key = attempts[0].key;
   expect(key).toBeTruthy();
   expect(attempts).toEqual([{ key, status: 201 }, { key, status: 200 }]);

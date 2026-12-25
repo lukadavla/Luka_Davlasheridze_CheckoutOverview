@@ -1,9 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { z } from 'zod';
 import type { Product, Order } from '../shared/types.js';
 import { quantityOf, restoreCart, setQuantity, summarize, type Cart } from './cart.js';
 
 const cartKey = 'forma.cart.v1';
 const savedKey = 'forma.saved.v1';
+const receiptsKey = 'forma.receipts.v1';
+
+// Keep only the receipt index and per-order access tokens. Status and line
+// items are always fetched from the API when an order opens.
+const receipt = z.object({
+  id: z.int32().positive(),
+  createdAt: z.iso.datetime(),
+  totalCents: z.int().nonnegative(),
+  accessToken: z.uuid(),
+});
+
+function restoreReceipts(): z.infer<typeof receipt>[] {
+  try {
+    return receipt.array().parse(JSON.parse(read(receiptsKey) ?? '[]'));
+  } catch { return []; }
+}
 
 function read(key: string) {
   try { return localStorage.getItem(key); } catch { return null; }
@@ -26,6 +43,7 @@ export function useShop() {
   const [catalogError, setCatalogError] = useState(false);
   const [cart, setCart] = useState(() => restoreCart(read(cartKey)));
   const [saved, setSaved] = useState(restoreSaved);
+  const [receipts, setReceipts] = useState(restoreReceipts);
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState('');
   const [placing, setPlacing] = useState(false);
@@ -101,7 +119,11 @@ export function useShop() {
         signal: AbortSignal.timeout(15000),
       });
       const data = await res.json();
-      if (res.ok && data.order) {
+      if (res.ok && data.order && data.accessToken) {
+        const link = receipt.parse({ ...data.order, accessToken: data.accessToken });
+        const next = [link, ...receipts.filter(item => item.id !== link.id)];
+        save(receiptsKey, next);
+        setReceipts(next);
         updateCart({ items: [] });
         setOrder(data.order);
       } else if ([400, 404, 409].includes(res.status) && data.error) {
@@ -123,7 +145,7 @@ export function useShop() {
 
   return {
     products, refresh, loading, catalogError, saved, toggleSaved,
-    ...summary, items: cart.items, change, checkout, order, error, placing,
+    ...summary, items: cart.items, change, checkout, order, receipts, error, placing,
     retry: Boolean(cart.attempt), clearReceipt: () => setOrder(null),
   };
 }

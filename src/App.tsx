@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowDown, ArrowUp, Heart, Search, ShoppingBag } from 'lucide-react';
+import { ArrowDown, ArrowUp, Heart, Package, Search, ShoppingBag } from 'lucide-react';
 import { useShop } from './useShop.js';
 import { Drawer, type Panel } from './Drawer.js';
 import { Catalog } from './Catalog.js';
@@ -20,10 +20,12 @@ export default function App() {
           <Logo />
           <nav aria-label="Main">
             <a className="active" href="#collection">Shop</a>
+            <button onClick={() => setPanel('orders')}>My orders</button>
             <button onClick={() => setPanel('about')}>About</button>
           </nav>
           <div className="actions">
             <button className="icon" aria-label="Search" onClick={() => setPanel('search')}><Search /></button>
+            <button className="icon mobile-orders" aria-label="My orders" onClick={() => setPanel('orders')}><Package /></button>
             <button className="icon favorites" aria-label="Saved items" onClick={() => setPanel('saved')}>
               <Heart />{shop.saved.length > 0 && <span className="dot" />}
             </button>
@@ -46,6 +48,7 @@ export default function App() {
       <footer className="wrap">
         <Logo />
         <button onClick={() => setPanel('about')}>About Forma</button>
+        <button onClick={() => setPanel('staff')}>Manage orders</button>
         <a href="#top">Back to top <ArrowUp size={16} /></a>
       </footer>
       {panel && <Drawer shop={shop} panel={panel} setPanel={setPanel} />}

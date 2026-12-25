@@ -5,9 +5,11 @@ import type { Shop } from './useShop.js';
 import { money, quantityOf } from './cart.js';
 import { SaveButton } from './Catalog.js';
 import { Bag } from './Bag.js';
+import { Orders } from './Orders.js';
 
-export type Panel = 'saved' | 'bag' | 'search' | 'about' | Product;
-const headings = { saved: 'Saved items', bag: 'Shopping bag', search: 'Search', about: 'About Forma' };
+export type Panel = 'saved' | 'bag' | 'search' | 'about' | 'orders' | 'staff' | Product;
+const headings = { saved: 'Saved items', bag: 'Shopping bag', search: 'Search', about: 'About Forma',
+  orders: 'My orders', staff: 'Manage orders' };
 
 function Details({ product, shop, bag }: { product: Product; shop: Shop; bag: () => void }) {
   const { id, name, priceCents, stock } = product;
@@ -94,7 +96,8 @@ export function Drawer({ shop, panel, setPanel }: {
           <button className="icon close" onClick={close} aria-label="Close" disabled={shop.placing}><X /></button>
         </div>
         {typeof panel === 'object' && <Details product={panel} shop={shop} bag={() => setPanel('bag')} />}
-        {panel === 'bag' && <Bag shop={shop} close={close} />}
+        {panel === 'bag' && <Bag shop={shop} close={close} track={() => setPanel('orders')} />}
+        {(panel === 'orders' || panel === 'staff') && <Orders shop={shop} staff={panel === 'staff'} />}
         {panel === 'about' && <About />}
         {(panel === 'search' || panel === 'saved') && <>
           {panel === 'search' &&

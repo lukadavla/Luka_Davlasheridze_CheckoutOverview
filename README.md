@@ -1,6 +1,6 @@
 # Forma · Mini e-commerce checkout
 
-A guest storefront for furniture, lighting, decor and tableware. Browse 12 products, inspect materials and dimensions, save favorites, adjust quantities and place an order. The server validates the purchase and returns an order number and an itemized receipt.
+A guest storefront for furniture, lighting, decor and tableware. Browse 12 products, inspect materials and dimensions, save favorites, adjust quantities and place an order. Track the order from placement through delivery, or cancel before shipment. The staff view manages fulfillment and records each status change.
 
 ![Forma collection with a dome lamp, chrome stool and olive chair](src/public/interior.webp)
 
@@ -31,7 +31,26 @@ npm start
 3. Choose **Place order**. The receipt shows the order number and the prices saved by the server.
 4. To test limited stock on a fresh database, open two browser windows in separate profiles and add the single Halo Lamp in each. Place the first order, then try the second. The second bag stays editable and shows that the lamp is unavailable.
 
-This is a demo store. Orders persist and inventory changes, but there is no payment, account, shipping address or fulfillment service. Prices are in USD. Shipping is free and there are no discounts or added taxes, so subtotal and total are equal. Orders enter the single state `confirmed`.
+This is a demo store. Orders persist and inventory changes, but there is no payment, account, shipping address or fulfillment service. Prices are in USD. Shipping is free and there are no discounts or added taxes, so subtotal and total are equal.
+
+## Order lifecycle
+
+| Current status | Staff actions | Shopper actions |
+| --- | --- | --- |
+| Pending | Confirm or cancel | Track or cancel |
+| Confirmed | Ship or cancel | Track or cancel |
+| Shipped | Mark as delivered | Track |
+| Delivered | View history | View history |
+| Cancelled | View history | View history |
+
+1. Place an order. **Track order** opens the receipt and its timestamped history. **My orders** reopens it later in the same browser. On mobile, use the package icon in the header.
+2. To act as staff, open **Manage orders** in the footer. Paste the temporary staff token printed by the local server at startup, or use the private token you configured in `.env`. Choose **View orders** and select the order.
+3. Choose **Confirm order**, **Mark as shipped**, then **Mark as delivered**. The staff token stays in memory only while the drawer is open. To see updates in a separate shopper tab, choose **Refresh** in the order details.
+4. Try another order. From either the shopper or staff view, choose **Cancel order** and confirm. All reserved quantities return to inventory once. Shipment closes the cancellation window.
+
+Stock is deducted when an order becomes pending. It stays reserved until cancellation or fulfillment. The demo has no automatic expiry. Each status update locks the order row, checks the current state and writes a history entry in the same transaction as any inventory changes. Repeating the current status has no additional effect. If shipping and cancellation compete, only one can succeed.
+
+The migration runs on startup. Earlier orders remain confirmed with their original creation time and receipt details. They are accessible from **Manage orders**. The previous version did not save guest access tokens in the browser.
 
 ## Tests
 
@@ -49,7 +68,7 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-The desktop and mobile Chromium projects cover browsing, saved items, cart editing, stock conflicts and checkout. One test drops the first successful response and refreshes the page before retrying. It checks that the same order is returned without a second purchase.
+The desktop and mobile Chromium projects cover browsing, saved items, cart editing, stock conflicts, checkout, guest cancellation and staff fulfillment. Integration tests also exercise legacy database migration, access controls, duplicate cancellations and competing status updates. One test drops the first successful response and refreshes the page before retrying. It checks that the same order is returned without a second purchase.
 
 ## Configuration and data
 
@@ -60,6 +79,7 @@ Copy `.env.example` to `.env` only if you need to override a default.
 | `PORT` | 3000 | Local web and API port |
 | `APP_DB_PORT` | 55432 | Bundled PostgreSQL port on the loopback interface |
 | `DATABASE_URL` | unset | Connection string for your own dedicated PostgreSQL database |
+| `STAFF_TOKEN` | Generated on startup | Optional private staff token of 24–128 letters, digits, underscores or hyphens |
 
 The bundled database and its generated password live in the ignored `.data/` directory. Keep npm lifecycle scripts enabled so the platform-specific PostgreSQL package can finish installation. If the port is occupied, stop any other copy of the project or choose a free port. On platforms without a compatible bundled binary, configure an existing PostgreSQL database with table creation privileges.
 
@@ -82,13 +102,27 @@ Idempotency-Key: 3aeaf158-0aa6-43ef-8716-7819929a929b
 
 | HTTP status | Meaning |
 | --- | --- |
-| 201 | Order created. The response includes the confirmed order, items and totals. |
-| 200 | Same checkout key and request. The original receipt is returned. |
+| 201 | Pending order created. The response contains `order` and a private `accessToken` for that order. |
+| 200 | Same checkout key and request. The original order is returned with its current status. |
 | 400 | Invalid payload, duplicate products, invalid key or unexpected fields |
 | 404 | Product no longer exists |
 | 409 | Stock unavailable, displayed price changed or checkout key reused for different items |
 
 The optional `expectedPriceCents` lets the shopper reject a changed price. It never sets the sale price. The server rejects client-supplied totals. The browser sends a new UUID for each checkout and saves it with the exact request until the result is known. A retry reuses the same key, including after a refresh. API clients that omit this header create independent orders.
+
+### Tracking and fulfillment
+
+Send `Authorization: Bearer <token>` on these requests. Use the guest token returned by checkout for a single order, or the staff token for store management.
+
+| Request | Access | Response |
+| --- | --- | --- |
+| `GET /api/orders` | Staff | All orders, newest first |
+| `GET /api/orders/:id` | Order owner or staff | Order, original items, totals and status history |
+| `PATCH /api/orders/:id/status` | Staff, or owner cancelling | Updated order with history |
+
+For a status change, send JSON such as `{"status":"confirmed"}`. Accepted values are `pending`, `confirmed`, `shipped`, `delivered` and `cancelled`, subject to the transition table. Invalid input returns 400, missing credentials 401, guest attempts to advance fulfillment 403, inaccessible orders 404 and invalid transitions 409.
+
+Guest receipt links and access tokens are kept in local storage on this device. Clearing site data removes access from that browser. Treat the tokens and checkout retry keys as private. This local demo uses a shared staff credential. A public deployment would need individual staff accounts and secure session management.
 
 ## Design decisions
 
@@ -104,6 +138,8 @@ The optional `expectedPriceCents` lets the shopper reject a changed price. It ne
 | --- | --- |
 | `src/` | React storefront, cart state, styles and local WebP artwork |
 | `shared/types.ts` | Product and order response types |
+| `shared/lifecycle.ts` | Status transitions shared by the API and UI |
+| `src/Orders.tsx` | Guest tracking, cancellation and staff controls |
 | `server/app.ts` | HTTP routes and error handling |
 | `server/orders.ts` | Validation, inventory, transactions and retries |
 | `server/migrations/` | Versioned SQL schema |

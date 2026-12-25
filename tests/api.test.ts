@@ -2,14 +2,16 @@ import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { createApp } from '../server/app.js';
+import type { Order } from '../shared/types.js';
 import { createTestDatabase } from './database.js';
 
+const staffToken: string = randomUUID();
 let db: Awaited<ReturnType<typeof createTestDatabase>>;
 let app: ReturnType<typeof createApp>;
 
 beforeAll(async () => {
   db = await createTestDatabase();
-  app = createApp(db.pool);
+  app = createApp(db.pool, staffToken);
 }, 60_000);
 
 afterAll(async () => {
@@ -18,7 +20,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await db.pool.query(`
-    TRUNCATE order_items, orders, products RESTART IDENTITY;
+    TRUNCATE order_status_history, order_items, orders, products RESTART IDENTITY;
     INSERT INTO products
       (id, name, category, description, material, dimensions, image, price_cents, stock)
     VALUES
@@ -34,6 +36,22 @@ function checkout(items: object[], key?: string) {
   const req = request(app).post('/api/orders');
   if (key) req.set('Idempotency-Key', key);
   return req.send({ items });
+}
+
+function getOrder(id: number, token = staffToken) {
+  return request(app).get(`/api/orders/${id}`).auth(token, { type: 'bearer' });
+}
+
+function transition(id: number, status: string, token = staffToken) {
+  return request(app).patch(`/api/orders/${id}/status`).auth(token, { type: 'bearer' }).send({ status });
+}
+
+function expectHistory(order: Order, ...statuses: Order['status'][]) {
+  expect(order.status).toBe(statuses.at(-1));
+  expect(order.history.map(event => event.status)).toEqual(statuses);
+  const times = order.history.map(event => Date.parse(event.changedAt));
+  expect(times.every(Number.isFinite)).toBe(true);
+  expect(times).toEqual([...times].sort((a, b) => a - b));
 }
 
 async function expectState(stocks: number[], orders: number, lines: number) {
@@ -57,7 +75,8 @@ it('prices the order from the catalog and preserves historical item details', as
   const { body: { order } } = await checkout([lamp, { ...tray, expectedPriceCents: 1999 }]).expect(201);
   expect(order).toMatchObject({
     id: expect.any(Number),
-    status: 'confirmed',
+    status: 'pending',
+    history: [{ status: 'pending', changedAt: expect.any(String) }],
     createdAt: expect.any(String),
     subtotalCents: 9048,
     totalCents: 9048,
@@ -127,14 +146,14 @@ it('returns the original result on retry and rejects a changed payload under the
   await expectState([3, 0], 1, 2);
 });
 
-// Hold the last unit until both requests are waiting in PostgreSQL. Simply
+// Hold the contested row until both requests are waiting in PostgreSQL. Simply
 // starting two requests together could accidentally test sequential purchases.
-async function raceForLamp(key?: string) {
+async function race(lockSql: string, first: request.Test, second: request.Test) {
   const lock = await db.pool.connect();
   try {
     await lock.query('BEGIN');
-    await lock.query('SELECT id FROM products WHERE id = 2 FOR UPDATE');
-    const responses = Promise.all([checkout([lamp], key), checkout([lamp], key)]);
+    await lock.query(lockSql);
+    const responses = Promise.all([first, second]);
     await vi.waitFor(async () => {
       const { rows } = await lock.query(
         'SELECT count(DISTINCT pid)::int AS waiting FROM pg_locks WHERE NOT granted',
@@ -146,6 +165,10 @@ async function raceForLamp(key?: string) {
     await lock.query('ROLLBACK');
     lock.release();
   }
+}
+
+function raceForLamp(key?: string) {
+  return race('SELECT id FROM products WHERE id = 2 FOR UPDATE', checkout([lamp], key), checkout([lamp], key));
 }
 
 it('sells the last unit exactly once when two buyers check out together', async () => {
@@ -160,4 +183,89 @@ it('collapses concurrent retries into the same order', async () => {
   expect([a.status, b.status].sort()).toEqual([200, 201]);
   expect(a.body).toEqual(b.body);
   await expectState([5, 0], 1, 1);
+});
+
+it('only exposes a receipt to its guest and staff, and restricts fulfillment to staff', async () => {
+  const { body: { order, accessToken } } = await checkout([tray]).expect(201);
+  const { body: other } = await checkout([lamp]).expect(201);
+  expect(accessToken).toBeTruthy();
+  expect(other.accessToken).not.toBe(accessToken);
+  await request(app).get('/api/orders').expect(401);
+  await request(app).get('/api/orders').auth(accessToken, { type: 'bearer' }).expect(401);
+  await request(app).get(`/api/orders/${order.id}`).expect(401);
+  await request(app).patch(`/api/orders/${order.id}/status`).send({ status: 'cancelled' }).expect(401);
+  await getOrder(order.id, other.accessToken).expect(404);
+  await transition(order.id, 'cancelled', other.accessToken).expect(404);
+  await transition(order.id, 'confirmed', accessToken).expect(403);
+  await getOrder(999).expect(404);
+  await transition(999, 'confirmed').expect(404);
+  await getOrder(order.id, accessToken).expect(200, { order });
+  const { body } = await request(app).get('/api/orders').auth(staffToken, { type: 'bearer' }).expect(200);
+  expect(body.orders).toEqual([other.order, order]);
+  expect(JSON.stringify(body)).not.toContain(accessToken);
+  await expectState([3, 0], 2, 2);
+});
+
+it('rejects malformed input and skipped or reversed transitions without side effects', async () => {
+  const { body: { order: { id } } } = await checkout([tray]).expect(201);
+  await transition(id, 'refunded').expect(400);
+  await request(app).patch(`/api/orders/${id}/status`).auth(staffToken, { type: 'bearer' })
+    .send({ status: 'confirmed', totalCents: 1 }).expect(400);
+  const skipped = await transition(id, 'shipped').expect(409);
+  expect(skipped.body.error.code).toBe('INVALID_TRANSITION');
+  await transition(id, 'confirmed').expect(200);
+  await transition(id, 'pending').expect(409);
+  await transition(id, 'delivered').expect(409);
+  expectHistory((await getOrder(id).expect(200)).body.order, 'pending', 'confirmed');
+  await expectState([3, 1], 1, 1);
+});
+
+it('records fulfillment once per step and prevents cancellation after shipping', async () => {
+  const { body: { order: { id }, accessToken } } = await checkout([tray, lamp]).expect(201);
+  const confirmed = await transition(id, 'confirmed').expect(200);
+  await transition(id, 'confirmed').expect(200, confirmed.body);
+  await transition(id, 'shipped').expect(200);
+  await transition(id, 'cancelled', accessToken).expect(409);
+  await transition(id, 'delivered').expect(200);
+  await transition(id, 'cancelled').expect(409);
+  await transition(id, 'shipped').expect(409);
+  const receipt = await getOrder(id, accessToken).expect(200);
+  expectHistory(receipt.body.order, 'pending', 'confirmed', 'shipped', 'delivered');
+  await expectState([3, 0], 1, 2);
+});
+
+it('lets guests cancel pending orders and replays checkout without reserving stock again', async () => {
+  const key = randomUUID();
+  const { body: { order, accessToken } } = await checkout([tray, lamp], key).expect(201);
+  const cancelled = await transition(order.id, 'cancelled', accessToken).expect(200);
+  expectHistory(cancelled.body.order, 'pending', 'cancelled');
+  await transition(order.id, 'confirmed').expect(409);
+  const replay = await checkout([tray, lamp], key).expect(200);
+  expect(replay.body).toEqual({ order: cancelled.body.order, accessToken });
+  expect(replay.body.order.items).toEqual(order.items);
+  await expectState([5, 1], 1, 2);
+});
+
+it('restores every quantity exactly once when staff and guest both cancel', async () => {
+  const { body: { order: { id }, accessToken } } = await checkout([tray, lamp]).expect(201);
+  await transition(id, 'confirmed').expect(200);
+  const [staff, guest] = await race('SELECT id FROM orders FOR UPDATE',
+    transition(id, 'cancelled'), transition(id, 'cancelled', accessToken));
+  expect([staff.status, guest.status]).toEqual([200, 200]);
+  expect(staff.body).toEqual(guest.body);
+  expectHistory(staff.body.order, 'pending', 'confirmed', 'cancelled');
+  await transition(id, 'cancelled', accessToken).expect(200, guest.body);
+  await expectState([5, 1], 1, 2);
+});
+
+it('allows exactly one winner when a confirmed order is shipped and cancelled concurrently', async () => {
+  const { body: { order: { id }, accessToken } } = await checkout([tray, lamp]).expect(201);
+  await transition(id, 'confirmed').expect(200);
+  const [ship, cancel] = await race('SELECT id FROM orders FOR UPDATE',
+    transition(id, 'shipped'), transition(id, 'cancelled', accessToken));
+  expect([ship.status, cancel.status].sort()).toEqual([200, 409]);
+  const cancelled = cancel.status === 200;
+  const { body } = await getOrder(id).expect(200);
+  expectHistory(body.order, 'pending', 'confirmed', cancelled ? 'cancelled' : 'shipped');
+  await expectState(cancelled ? [5, 1] : [3, 0], 1, 2);
 });

@@ -15,7 +15,7 @@ export default defineConfig({
   ],
   webServer: {
     command: 'node --import tsx server/index.ts --test-db',
-    env: { PORT: '4178' },
+    env: { PORT: '4178', STAFF_TOKEN: 'PlaywrightOnlyTestStaffToken0001' },
     url: baseURL,
     reuseExistingServer: false,
     timeout: 60_000,

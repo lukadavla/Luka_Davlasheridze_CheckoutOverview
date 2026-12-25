@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import express from 'express';
@@ -14,7 +15,15 @@ let stopping = false;
 db.pool.on('error', error => {
   if (!stopping) console.error('Idle database connection lost.', error.message);
 });
-const app = createApp(db.pool);
+// The store listens only on loopback. A fresh local demo credential means
+// reviewers can try fulfillment without a shared password in the repository.
+const configuredToken = process.env.STAFF_TOKEN?.trim();
+const staffToken = configuredToken || randomBytes(24).toString('base64url');
+if (!/^[A-Za-z0-9_-]{24,128}$/.test(staffToken)) {
+  await db.close();
+  throw new Error('STAFF_TOKEN must be 24–128 letters, numbers, underscores or hyphens.');
+}
+const app = createApp(db.pool, staffToken);
 const server = createServer(app);
 const port = Number(process.env.PORT ?? 3000);
 
@@ -35,6 +44,7 @@ server.once('error', async error => {
 
 server.listen(port, '127.0.0.1', () => {
   console.log(`Forma is ready at http://127.0.0.1:${port}`);
+  if (!configuredToken) console.log('Local staff token for Manage orders:', staffToken);
 });
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

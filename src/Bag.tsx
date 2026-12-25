@@ -3,14 +3,14 @@ import { money } from './cart.js';
 import { Stepper } from './Catalog.js';
 import type { Shop } from './useShop.js';
 
-export function Bag({ shop, close }: { shop: Shop; close: () => void }) {
+export function Bag({ shop, close, track }: { shop: Shop; close: () => void; track: () => void }) {
   const { order, count, subtotal, entries, retry, error, placing } = shop;
   if (order) {
     return (
       <div className="drawer-body receipt" role="status">
         <div className="check"><Check size={32} /></div>
-        <h2>Order confirmed</h2>
-        <p className="muted">Thank you. Your order number is #{String(order.id).padStart(5, '0')}.</p>
+        <h2>Order placed</h2>
+        <p className="muted">Order #{String(order.id).padStart(5, '0')} · {order.status === 'pending' ? 'Awaiting confirmation' : order.status}</p>
         <div className="receipt-lines">
           {order.items.map(item =>
             <div className="spread" key={item.productId}>
@@ -20,7 +20,8 @@ export function Bag({ shop, close }: { shop: Shop; close: () => void }) {
           )}
           <div className="spread total"><span>Total</span><span>{money(order.totalCents)}</span></div>
         </div>
-        <button className="primary" onClick={close}>Continue shopping <ArrowRight size={19} /></button>
+        <button className="primary" onClick={track}>Track order <ArrowRight size={19} /></button>
+        <button className="text-action" onClick={close}>Continue shopping</button>
       </div>
     );
   }

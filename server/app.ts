@@ -1,13 +1,42 @@
-import express, { type ErrorRequestHandler } from 'express';
+import { timingSafeEqual } from 'node:crypto';
+import express, { type ErrorRequestHandler, type Request } from 'express';
 import type { Pool } from 'pg';
+import { z } from 'zod';
+import { statuses } from '../shared/lifecycle.js';
 import type { Product } from '../shared/types.js';
-import { checkout, CheckoutError, createOrder } from './orders.js';
+import { changeStatus, checkout, createOrder, listOrders, OrderError, readOrder, type OrderAccess } from './orders.js';
+
+const orderId = z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.int32().positive());
+const statusUpdate = z.strictObject({ status: z.enum(statuses) });
+
+function authorize(req: Request, staffToken?: string): OrderAccess {
+  const token = /^Bearer (\S+)$/i.exec(req.get('Authorization') ?? '')?.[1];
+  if (!token) throw new OrderError('UNAUTHORIZED', 'A bearer token is required.');
+  if (staffToken && Buffer.byteLength(token) === Buffer.byteLength(staffToken)
+    && timingSafeEqual(Buffer.from(token), Buffer.from(staffToken))) {
+    return { staff: true };
+  }
+  return { staff: false, token };
+}
+
+const httpStatus: Record<string, number> = {
+  INVALID_REQUEST: 400,
+  UNAUTHORIZED: 401,
+  FORBIDDEN: 403,
+  PRODUCT_NOT_FOUND: 404,
+  ORDER_NOT_FOUND: 404,
+  IDEMPOTENCY_CONFLICT: 409,
+  INSUFFICIENT_STOCK: 409,
+  PRICE_CHANGED: 409,
+  INVALID_TRANSITION: 409,
+};
 
 const apiErrors: ErrorRequestHandler = (error, _req, res, next) => {
   if (res.headersSent) return next(error);
-  if (error instanceof CheckoutError) {
+  if (error instanceof OrderError) {
     const { code, message, productId } = error;
-    res.status(code === 'PRODUCT_NOT_FOUND' ? 404 : 409).json({ error: { code, message, productId } });
+    if (code === 'UNAUTHORIZED') res.set('WWW-Authenticate', 'Bearer');
+    res.status(httpStatus[code]).json({ error: { code, message, productId } });
     return;
   }
   if (error.status >= 400 && error.status < 500) {
@@ -15,13 +44,17 @@ const apiErrors: ErrorRequestHandler = (error, _req, res, next) => {
     res.status(error.status).json({ error: { code: 'INVALID_REQUEST', message: 'Invalid request body.' } });
     return;
   }
-  console.error(error);
+  console.error('API request failed', error.code ?? error.name);
   res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: 'Unable to process this request.' } });
 };
 
-export function createApp(pool: Pool) {
+export function createApp(pool: Pool, staffToken?: string) {
   const app = express();
   app.disable('x-powered-by');
+  app.use('/api', (_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
   app.use('/api', express.json({ limit: '16kb' }));
 
   app.get('/api/products', async (_req, res) => {
@@ -30,22 +63,41 @@ export function createApp(pool: Pool) {
               price_cents AS "priceCents", stock
        FROM products ORDER BY id`,
     );
-    res.set('Cache-Control', 'no-store').json({ products });
+    res.json({ products });
   });
 
   app.post('/api/orders', async (req, res) => {
     const request = checkout.safeParse({ key: req.get('Idempotency-Key'), body: req.body });
     if (!request.success) {
-      res.status(400).json({
-        error: {
-          code: 'INVALID_REQUEST',
-          message: 'Use 1–50 distinct products with quantities from 1 to 99 and a valid checkout key if provided.',
-        },
-      });
-      return;
+      throw new OrderError('INVALID_REQUEST',
+        'Use 1–50 distinct products with quantities from 1 to 99 and a valid checkout key if provided.');
     }
-    const { order, replayed } = await createOrder(pool, request.data);
-    res.status(replayed ? 200 : 201).json({ order });
+    const { order, accessToken, replayed } = await createOrder(pool, request.data);
+    res.status(replayed ? 200 : 201).json({ order, accessToken });
+  });
+
+  app.get('/api/orders', async (req, res) => {
+    if (!authorize(req, staffToken).staff) {
+      throw new OrderError('UNAUTHORIZED', 'A valid staff token is required.');
+    }
+    res.json({ orders: await listOrders(pool) });
+  });
+
+  app.get('/api/orders/:id', async (req, res) => {
+    const access = authorize(req, staffToken);
+    const id = orderId.safeParse(req.params.id);
+    if (!id.success) throw new OrderError('INVALID_REQUEST', 'Invalid order number.');
+    res.json({ order: await readOrder(pool, id.data, access) });
+  });
+
+  app.patch('/api/orders/:id/status', async (req, res) => {
+    const access = authorize(req, staffToken);
+    const id = orderId.safeParse(req.params.id);
+    const update = statusUpdate.safeParse(req.body);
+    if (!id.success || !update.success) {
+      throw new OrderError('INVALID_REQUEST', 'Invalid order number or status.');
+    }
+    res.json({ order: await changeStatus(pool, id.data, update.data.status, access) });
   });
 
   app.use('/api', (_req, res) => {

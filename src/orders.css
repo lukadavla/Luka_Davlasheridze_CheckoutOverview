@@ -1,0 +1,68 @@
+.mobile-orders { display: none; }
+.text-action, .minor {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 40px; font-size: 14px; font-weight: 550;
+}
+.text-action:hover, .minor:hover { text-decoration: underline; text-underline-offset: 4px; }
+.receipt .text-action { margin-top: 9px; }
+.orders, .order-detail, .staff-login { padding-block: 18px 30px; }
+.orders > .muted, .orders > .spread { font-size: 14px; margin-bottom: 12px; }
+.orders > .empty { margin-top: 80px; }
+
+.staff-login { padding-top: 38px; }
+.staff-login h3 { font-size: 24px; letter-spacing: -.04em; margin: 15px 0 6px; }
+.staff-login label { display: block; font-size: 14px; font-weight: 600; margin-top: 25px; }
+.staff-login input {
+  font-size: 16px; width: 100%; margin: 8px 0 16px; padding: 14px;
+  border: 1px solid #c4c2bc; border-radius: 12px;
+}
+.staff-login .primary { width: 100%; }
+
+.order-row {
+  display: grid; grid-template-columns: 1fr auto auto auto; gap: 12px;
+  width: 100%; align-items: center; padding: 19px 0; border-top: 1px solid var(--rule);
+}
+.order-row time, .timeline time { display: block; font-size: 13px; color: var(--muted); }
+.order-row time { margin-top: 6px; }
+.order-row > svg { color: var(--muted); }
+.order-row:hover strong { text-decoration: underline; text-underline-offset: 4px; }
+.order-heading { margin: 20px 0; flex-wrap: wrap; }
+.badge { font-weight: 570; font-size: 13px; padding: 5px 11px; border-radius: 40px; }
+.badge.pending { color: #84460f; background: #fcebd4; }
+.badge.confirmed, .badge.delivered { color: #385426; background: #e7eedf; }
+.badge.shipped { color: #315081; background: #e5edf9; }
+.badge.cancelled { color: #823322; background: #fae6e2; }
+
+.timeline { list-style: none; padding: 5px 0 28px; margin: 0 0 25px; border-bottom: 1px solid var(--rule); }
+.timeline li { display: flex; align-items: center; gap: 11px; position: relative; font-size: 15px; }
+.timeline li + li { margin-top: 20px; }
+.timeline li + li::before { content: ''; position: absolute; left: 11px; top: -20px; height: 20px; width: 1px; background: #cdcdc8; }
+.timeline li > span { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: white; }
+.timeline .cancelled > span, .order-actions .danger { background: #9c391e; }
+.timeline time { margin-left: auto; }
+.order-detail h3 { font-size: 19px; letter-spacing: -.03em; }
+.order-lines { font-size: 15px; margin-top: 15px; }
+.order-lines .spread + .spread:not(.total) { margin-top: 12px; }
+.order-actions { text-align: center; }
+.order-actions .cancel { color: #983416; }
+.order-actions .primary + .text-action { margin-top: 10px; }
+.order-actions p { text-align: left; margin-bottom: 16px; }
+
+@media (max-width: 690px) {
+  .actions .mobile-orders { display: grid; }
+  footer > a.logo { display: none; }
+}
+@media (max-width: 420px) {
+  .order-row { gap: 7px; font-size: 14px; }
+  .order-row time, .timeline time { font-size: 12px; }
+  .order-row .badge { padding: 5px 8px; font-size: 12px; }
+  .timeline li { gap: 7px; font-size: 14px; }
+}
+@media (max-width: 360px) {
+  .nav .bag-toggle { gap: 4px; margin-left: 2px; padding: 0 8px; }
+  .nav .logo { font-size: 25px; }
+  .nav .logo img { width: 26px; }
+  .order-row time { max-width: 96px; }
+  .order-heading h2 { font-size: 22px; }
+  footer > a:last-child { margin-left: 0; }
+}
