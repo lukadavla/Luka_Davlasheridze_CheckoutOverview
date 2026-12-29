@@ -68,7 +68,7 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-The desktop and mobile Chromium projects cover browsing, saved items, cart editing, stock conflicts, checkout, guest cancellation and staff fulfillment. Integration tests also exercise legacy database migration, access controls, duplicate cancellations and competing status updates. One test drops the first successful response and refreshes the page before retrying. It checks that the same order is returned without a second purchase.
+The desktop and mobile Chromium projects cover browsing, saved items, cart editing, stock conflicts, checkout, guest cancellation and staff fulfillment. Integration tests also exercise legacy database migration, access controls, duplicate cancellations and competing status updates. One test drops the first successful response and refreshes the page before retrying. It checks that the same order is returned without a second purchase. Resilience tests cover two open tabs, a lost database connection, a stuck row lock and a checkout that keeps failing.
 
 ## Configuration and data
 
@@ -106,9 +106,12 @@ Idempotency-Key: 3aeaf158-0aa6-43ef-8716-7819929a929b
 | 200 | Same checkout key and request. The original order is returned with its current status. |
 | 400 | Invalid payload, duplicate products, invalid key or unexpected fields |
 | 404 | Product no longer exists |
-| 409 | Stock unavailable, displayed price changed or checkout key reused for different items |
+| 409 | Stock unavailable, displayed price changed, checkout key reused for different items or checkout cancelled |
+| 503 | The database is busy or unreachable. Retry with the same checkout key. |
 
 The optional `expectedPriceCents` lets the shopper reject a changed price. It never sets the sale price. The server rejects client-supplied totals. The browser sends a new UUID for each checkout and saves it with the exact request until the result is known. A retry reuses the same key, including after a refresh. API clients that omit this header create independent orders.
+
+If the result stays unknown, send `DELETE /api/checkout` with the same `Idempotency-Key`. The response is either the order that was placed, with its `accessToken`, or `{"order":null}`. After `null`, that key can never create an order, so a delayed request cannot surprise the shopper. The bag uses this for **Cancel checkout and edit bag**.
 
 ### Tracking and fulfillment
 
@@ -130,6 +133,8 @@ Guest receipt links and access tokens are kept in local storage on this device. 
 - **API.** Express routes validate request bodies with Zod. The checkout service uses parameterized SQL through `pg` so inventory updates and transaction boundaries remain visible.
 - **Order integrity.** A single transaction claims the unique checkout key, deducts inventory in ascending product ID order, inserts the line items and records totals. Any failed line rolls back the full purchase.
 - **Concurrency.** The stock update includes `WHERE stock >= requested_quantity`. Competing buyers cannot both take the last unit. Sorting product IDs also gives overlapping orders a consistent lock order.
+- **Shared bag.** Tabs share one bag through local storage. Each tab reads the stored bag before changing it, and a Web Lock lets one tab check out at a time.
+- **Database limits.** Order transactions stop after waiting 2 seconds for a lock or 3 seconds on a statement. Requests wait at most 5 seconds for a free connection.
 - **Money.** All calculations use integer cents. Each order item stores its original name and unit price, preserving the receipt if the catalog changes.
 
 ## Project layout
@@ -142,6 +147,7 @@ Guest receipt links and access tokens are kept in local storage on this device. 
 | `src/Orders.tsx` | Guest tracking, cancellation and staff controls |
 | `server/app.ts` | HTTP routes and error handling |
 | `server/orders.ts` | Validation, inventory, transactions and retries |
+| `server/transaction.ts` | Transaction wrapper that survives lost connections |
 | `server/migrations/` | Versioned SQL schema |
 | `server/catalog.ts` | Demo product seed data |
 | `tests/` and `e2e/` | Unit, integration and browser tests |

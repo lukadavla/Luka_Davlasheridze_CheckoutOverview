@@ -20,7 +20,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await db.pool.query(`
-    TRUNCATE order_status_history, order_items, orders, products RESTART IDENTITY;
+    TRUNCATE order_status_history, order_items, orders, products, abandoned_checkouts RESTART IDENTITY;
     INSERT INTO products
       (id, name, category, description, material, dimensions, image, price_cents, stock)
     VALUES
@@ -268,4 +268,81 @@ it('allows exactly one winner when a confirmed order is shipped and cancelled co
   const { body } = await getOrder(id).expect(200);
   expectHistory(body.order, 'pending', 'confirmed', cancelled ? 'cancelled' : 'shipped');
   await expectState(cancelled ? [5, 1] : [3, 0], 1, 2);
+});
+
+function abandon(key: string) {
+  return request(app).delete('/api/checkout').set('Idempotency-Key', key);
+}
+
+it('blocks a late checkout once its key is abandoned', async () => {
+  const key = randomUUID();
+  await abandon(key).expect(200, { order: null });
+  await abandon(key).expect(200, { order: null });
+  const late = await checkout([tray], key).expect(409);
+  expect(late.body.error.code).toBe('CHECKOUT_ABANDONED');
+  await abandon('invalid').expect(400);
+  await expectState([5, 1], 0, 0);
+});
+
+it('returns the placed order instead of abandoning it, even while checkout is in flight', async () => {
+  const key = randomUUID();
+  const lock = await db.pool.connect();
+  let responses;
+  try {
+    await lock.query('BEGIN');
+    await lock.query('SELECT id FROM products WHERE id = 2 FOR UPDATE');
+    const waiting = (count: number) => vi.waitFor(async () => {
+      const { rows } = await lock.query('SELECT count(DISTINCT pid)::int AS n FROM pg_locks WHERE NOT granted');
+      expect(rows[0].n).toBe(count);
+    }, { interval: 20, timeout: 1500 });
+    const placing = checkout([lamp], key).then(res => res);
+    await waiting(1);
+    const abandoning = abandon(key).then(res => res);
+    await waiting(2);
+    responses = Promise.all([placing, abandoning]);
+  } finally {
+    await lock.query('ROLLBACK');
+    lock.release();
+  }
+  const [placed, abandoned] = await responses;
+  expect([placed.status, abandoned.status]).toEqual([201, 200]);
+  expect(abandoned.body).toEqual(placed.body);
+  await expectState([5, 0], 1, 1);
+});
+
+it('fails a checkout stuck behind a lock without exhausting the pool', async () => {
+  const lock = await db.pool.connect();
+  try {
+    await lock.query('BEGIN');
+    await lock.query('SELECT id FROM products WHERE id = 1 FOR UPDATE');
+    const stuck = Promise.all(Array.from({ length: 12 }, () => checkout([tray]).then(res => res)));
+    await request(app).get('/api/products').expect(200);
+    for (const res of await stuck) {
+      expect(res.status).toBe(503);
+      expect(res.body.error.code).toBe('UNAVAILABLE');
+    }
+  } finally {
+    await lock.query('ROLLBACK');
+    lock.release();
+  }
+  await expectState([5, 1], 0, 0);
+}, 15_000);
+
+it('survives losing the database connection during a checkout', async () => {
+  const lock = await db.pool.connect();
+  try {
+    await lock.query('BEGIN');
+    await lock.query('SELECT id FROM products WHERE id = 1 FOR UPDATE');
+    const lost = checkout([tray]).then(res => res);
+    await vi.waitFor(async () => {
+      const { rowCount } = await lock.query('SELECT pg_terminate_backend(pid) FROM pg_locks WHERE NOT granted');
+      expect(rowCount).toBe(1);
+    }, { interval: 20, timeout: 1500 });
+    expect((await lost).status).toBe(503);
+  } finally {
+    await lock.query('ROLLBACK');
+    lock.release();
+  }
+  await checkout([tray]).expect(201);
+  await expectState([3, 1], 1, 1);
 });
