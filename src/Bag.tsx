@@ -30,6 +30,7 @@ export function Bag({ shop, close, track }: { shop: Shop; close: () => void; tra
       <div className="empty">
         <ShoppingBag size={36} />
         <h3>Your bag is empty</h3>
+        {error && <p role="alert" className="notice">{error}</p>}
         <button className="primary" onClick={close}>Continue shopping <ArrowRight size={18} /></button>
       </div>
     );
@@ -69,6 +70,8 @@ export function Bag({ shop, close, track }: { shop: Shop; close: () => void; tra
           disabled={placing || (!retry && (!shop.valid || shop.loading || shop.catalogError))}>
           {placing ? 'Placing order…' : retry ? 'Retry checkout' : 'Place order'} <ArrowRight size={19} />
         </button>
+        {retry && !placing &&
+          <button className="text-action" onClick={shop.abandon}>Cancel checkout and edit bag</button>}
         <p className="small muted">Demo checkout · No payment or delivery</p>
       </div>
     </>

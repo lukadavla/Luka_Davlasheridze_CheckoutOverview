@@ -77,7 +77,6 @@ export function Drawer({ shop, panel, setPanel }: {
 
   const title = typeof panel === 'string' ? headings[panel] : panel.category;
   const close = () => {
-    if (shop.placing) return;
     shop.clearReceipt();
     setPanel(null);
   };
@@ -86,14 +85,16 @@ export function Drawer({ shop, panel, setPanel }: {
 
   return (
     <dialog ref={dialog} className="drawer" aria-label={title}
-      onCancel={e => { e.preventDefault(); close(); }}
+      // The browser can close a dialog without a cancelable event. Follow its state,
+      // but ignore the queued event when StrictMode closes and reopens the dialog.
+      onClose={e => { if (!e.currentTarget.open) close(); }}
       onClick={e => { if (e.target === e.currentTarget) close(); }}>
       <div className="drawer-shell">
         <div className="drawer-head">
           {back && typeof panel === 'object' &&
             <button className="icon" aria-label="Back" onClick={() => setPanel(back)}><ChevronLeft /></button>}
           <h2>{title}</h2>
-          <button className="icon close" onClick={close} aria-label="Close" disabled={shop.placing}><X /></button>
+          <button className="icon close" onClick={close} aria-label="Close"><X /></button>
         </div>
         {typeof panel === 'object' && <Details product={panel} shop={shop} bag={() => setPanel('bag')} />}
         {panel === 'bag' && <Bag shop={shop} close={close} track={() => setPanel('orders')} />}

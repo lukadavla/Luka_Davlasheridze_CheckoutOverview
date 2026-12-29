@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { canTransition } from '../shared/lifecycle.js';
 import type { Order, OrderStatus } from '../shared/types.js';
+import { transaction } from './transaction.js';
 
 const line = z.strictObject({
   productId: z.int32().positive(),
@@ -9,8 +10,10 @@ const line = z.strictObject({
   expectedPriceCents: z.int32().nonnegative().optional(),
 });
 
+export const checkoutKey = z.uuid();
+
 export const checkout = z.object({
-  key: z.uuid().optional(),
+  key: checkoutKey.optional(),
   body: z.strictObject({
     items: z.array(line).min(1).max(50).refine(
       items => new Set(items.map(item => item.productId)).size === items.length,
@@ -34,20 +37,9 @@ export class OrderError extends Error {
   }
 }
 
-async function transaction<T>(pool: Pool, run: (db: PoolClient) => Promise<T>): Promise<T> {
-  const db = await pool.connect();
-  try {
-    await db.query('BEGIN');
-    const result = await run(db);
-    await db.query('COMMIT');
-    return result;
-  } catch (error) {
-    await db.query('ROLLBACK');
-    throw error;
-  } finally {
-    db.release();
-  }
-}
+// A stuck row lock must not hold a pooled connection until the pool runs dry.
+// One statement can wait for several locks in turn, so cap its total time too.
+const limits = "SET LOCAL lock_timeout = '2s'; SET LOCAL statement_timeout = '3s'";
 
 async function reserveItem(db: PoolClient, orderId: number, item: Line) {
   const { productId, quantity, expectedPriceCents } = item;
@@ -128,11 +120,23 @@ export async function readOrder(db: Pool | PoolClient, id: number, access: Order
 
 type Receipt = { id: number; access_token: string };
 
+// Checkout and abandonment of the same key take turns, so exactly one wins.
+async function lockCheckout(db: PoolClient, key: string) {
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [key.toLowerCase()]);
+}
+
 async function placeOrder(db: PoolClient, { key, body }: Checkout) {
   // Acquire product locks in a consistent order and compare retries independent
   // of the order in which the frontend happened to list the same products.
   const items = [...body.items].sort((a, b) => a.productId - b.productId);
   const requestItems = key ? JSON.stringify(items) : null;
+  if (key) {
+    await lockCheckout(db, key);
+    const abandoned = await db.query('SELECT 1 FROM abandoned_checkouts WHERE idempotency_key = $1', [key]);
+    if (abandoned.rowCount) {
+      throw new OrderError('CHECKOUT_ABANDONED', 'This checkout was cancelled. Review your bag and try again.');
+    }
+  }
   // Claim the key before changing stock. Concurrent inserts for the same key
   // wait for this transaction to commit or roll back at the unique constraint.
   const { rows: [inserted] } = await db.query<Receipt>(
@@ -172,7 +176,23 @@ export async function createOrder(pool: Pool, request: Checkout) {
     const { id, access_token, replayed } = await placeOrder(db, request);
     const order = await readOrder(db, id, { staff: false, token: access_token });
     return { order, accessToken: access_token, replayed };
-  });
+  }, limits);
+}
+
+/** Return the order placed with this key, or guarantee that none ever will be. */
+export async function abandonCheckout(pool: Pool, key: string) {
+  return transaction(pool, async db => {
+    await lockCheckout(db, key);
+    const { rows: [placed] } = await db.query<Receipt>(
+      'SELECT id, access_token FROM orders WHERE idempotency_key = $1', [key],
+    );
+    if (placed) {
+      const order = await readOrder(db, placed.id, { staff: false, token: placed.access_token });
+      return { order, accessToken: placed.access_token };
+    }
+    await db.query('INSERT INTO abandoned_checkouts (idempotency_key) VALUES ($1) ON CONFLICT DO NOTHING', [key]);
+    return { order: null };
+  }, limits);
 }
 
 export async function changeStatus(pool: Pool, id: number, status: OrderStatus, access: OrderAccess) {
@@ -206,5 +226,5 @@ export async function changeStatus(pool: Pool, id: number, status: OrderStatus, 
     await db.query('UPDATE orders SET status = $2 WHERE id = $1', [id, status]);
     await db.query('INSERT INTO order_status_history (order_id, status) VALUES ($1, $2)', [id, status]);
     return readOrder(db, id, access);
-  });
+  }, limits);
 }

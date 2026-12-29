@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
 
 const host = '127.0.0.1';
+// Fail instead of queueing forever when every connection is busy.
+const connectionTimeoutMillis = 5000;
 
 async function startLocal(databaseDir: string, port: number, password: string, persistent: boolean) {
   const { default: EmbeddedPostgres } = await import('embedded-postgres');
@@ -33,13 +35,19 @@ async function startLocal(databaseDir: string, port: number, password: string, p
     throw new Error(`Could not start PostgreSQL. Check the data directory and port ${port}.`, { cause });
   }
 
-  const pool = new Pool({ ...config, host, database: 'postgres' });
-  return { pool, close: () => pool.end().finally(() => postgres.stop()) };
+  const pool = new Pool({ ...config, host, database: 'postgres', connectionTimeoutMillis });
+  const close = () => {
+    // pool.end() resolves before its sockets close, so stopping PostgreSQL can
+    // still raise errors on clients the pool has already discarded.
+    pool.on('error', () => {});
+    return pool.end().finally(() => postgres.stop());
+  };
+  return { pool, close };
 }
 
 export async function openDatabase() {
   if (process.env.DATABASE_URL) {
-    const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+    const pool = new Pool({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis });
     return { pool, close: () => pool.end() };
   }
 
