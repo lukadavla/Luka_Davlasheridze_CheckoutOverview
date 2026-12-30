@@ -52,7 +52,7 @@ test('recovers the original order after a lost checkout response', async ({ page
   await openBag(page);
   await bag.getByRole('button', { name: 'Retry checkout' }).click();
   await expect(page.getByRole('heading', { name: 'Order placed' })).toBeVisible();
-  const key = attempts[0].key;
+  const key = attempts[0]?.key;
   expect(key).toBeTruthy();
   expect(attempts).toEqual([{ key, status: 201 }, { key, status: 200 }]);
 });

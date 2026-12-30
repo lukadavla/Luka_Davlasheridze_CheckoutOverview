@@ -21,13 +21,14 @@ it('upgrades a confirmed receipt without altering the purchase or replenishing s
     await migrate(db.pool);
     await migrate(db.pool);
     const createdAt = '2026-01-01T08:00:00.000Z';
-    const [order] = await listOrders(db.pool);
+    const { orders: [order] } = await listOrders(db.pool);
+    if (!order) throw new Error('The legacy order is missing.');
     expect(order).toMatchObject({
       status: 'confirmed', createdAt, totalCents: 3998,
       items: [{ name: 'Vase', quantity: 2, unitPriceCents: 1999 }],
       history: [{ status: 'confirmed', changedAt: createdAt }],
     });
-    const stock = async () => (await db.pool.query('SELECT stock FROM products')).rows[0].stock;
+    const stock = async () => (await db.pool.query('SELECT stock FROM products')).rows[0]?.stock;
     expect(await stock()).toBe(0);
     await changeStatus(db.pool, order.id, 'cancelled', { staff: true });
     expect(await stock()).toBe(2);

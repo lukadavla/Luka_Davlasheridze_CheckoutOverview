@@ -5,7 +5,7 @@ import type { Shop } from './useShop.js';
 import { money, quantityOf } from './cart.js';
 import { SaveButton } from './Catalog.js';
 import { Bag } from './Bag.js';
-import { Orders } from './Orders.js';
+import { MyOrders, StaffOrders } from './Orders.js';
 
 export type Panel = 'saved' | 'bag' | 'search' | 'about' | 'orders' | 'staff' | Product;
 const headings = { saved: 'Saved items', bag: 'Shopping bag', search: 'Search', about: 'About Forma',
@@ -51,7 +51,7 @@ function About() {
       <h3>How shopping works</h3>
       <p>Use the heart to save a favorite, or the plus button to add a piece to your bag. Both lists stay in this browser.</p>
       <h3>About checkout</h3>
-      <p>This is a demo store. Placing an order saves it and updates available stock, without taking payment or arranging delivery. Prices are in US dollars.</p>
+      <p>This is a demo store. Placing an order reserves its stock for 30 minutes. Create an account to pay and track it. Payment is simulated and nothing is delivered. Prices are in US dollars.</p>
     </div>
   );
 }
@@ -98,7 +98,8 @@ export function Drawer({ shop, panel, setPanel }: {
         </div>
         {typeof panel === 'object' && <Details product={panel} shop={shop} bag={() => setPanel('bag')} />}
         {panel === 'bag' && <Bag shop={shop} close={close} track={() => setPanel('orders')} />}
-        {(panel === 'orders' || panel === 'staff') && <Orders shop={shop} staff={panel === 'staff'} />}
+        {panel === 'orders' && <MyOrders shop={shop} />}
+        {panel === 'staff' && <StaffOrders shop={shop} />}
         {panel === 'about' && <About />}
         {(panel === 'search' || panel === 'saved') && <>
           {panel === 'search' &&

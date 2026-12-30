@@ -43,3 +43,12 @@ test('a stock conflict keeps the bag editable and refreshes availability', async
   await expect(bag).toContainText('$34.50');
   await expect(place).toBeEnabled();
 });
+
+test('keeps keyboard focus on the control that replaces the one just used', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add Arc Dining Chair to bag' }).press('Enter');
+  const decrease = page.getByRole('button', { name: 'Decrease Arc Dining Chair quantity' });
+  await expect(decrease).toBeFocused();
+  await decrease.press('Enter');
+  await expect(page.getByRole('button', { name: 'Add Arc Dining Chair to bag' })).toBeFocused();
+});

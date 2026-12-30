@@ -95,7 +95,7 @@ test('drawers still open after Escape is pressed during checkout', async ({ page
   await page.keyboard.press('Escape');
   await expect(drawer(page)).toHaveCount(0);
   release();
-  await page.getByRole('button', { name: 'View receipt' }).click();
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await placed(page);
 });
 
