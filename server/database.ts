@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
+import type { Config } from './config.js';
 
 const host = '127.0.0.1';
 // Fail instead of queueing forever when every connection is busy.
@@ -45,14 +46,12 @@ async function startLocal(databaseDir: string, port: number, password: string, p
   return { pool, close };
 }
 
-export async function openDatabase() {
-  if (process.env.DATABASE_URL) {
-    const pool = new Pool({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis });
+export async function openDatabase(config: Pick<Config, 'APP_DB_PORT' | 'DATABASE_URL'>) {
+  if (config.DATABASE_URL) {
+    const pool = new Pool({ connectionString: config.DATABASE_URL, connectionTimeoutMillis });
     return { pool, close: () => pool.end() };
   }
 
-  const port = Number(process.env.APP_DB_PORT ?? 55432);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid APP_DB_PORT');
   const root = fileURLToPath(new URL('../.data/', import.meta.url));
   const databaseDir = join(root, 'postgres');
   const passwordFile = join(root, 'password');
@@ -60,7 +59,7 @@ export async function openDatabase() {
   if (!existsSync(passwordFile) && !existsSync(join(databaseDir, 'PG_VERSION'))) {
     await writeFile(passwordFile, randomUUID(), { flag: 'wx', mode: 0o600 });
   }
-  return startLocal(databaseDir, port, await readFile(passwordFile, 'utf8'), true);
+  return startLocal(databaseDir, config.APP_DB_PORT, await readFile(passwordFile, 'utf8'), true);
 }
 
 // Always isolate test data, even if DATABASE_URL points to a real database.

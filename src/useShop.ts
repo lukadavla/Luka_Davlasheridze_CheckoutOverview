@@ -1,30 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { z } from 'zod';
 import type { Product, Order } from '../shared/types.js';
+import { api, ApiError } from './api.js';
 import { quantityOf, restoreCart, setQuantity, summarize, type Cart } from './cart.js';
+import { useAccount, type AccountFields } from './useAccount.js';
 
 const cartKey = 'forma.cart.v1';
 const savedKey = 'forma.saved.v1';
-const receiptsKey = 'forma.receipts.v1';
 
 // Storage is shared by every tab, so it is the source of truth for writes.
 // Fall back to this tab's state only when the browser refuses to store data.
 let canStore = true;
-
-// Keep only the receipt index and per-order access tokens. Status and line
-// items are always fetched from the API when an order opens.
-const receipt = z.object({
-  id: z.int32().positive(),
-  createdAt: z.iso.datetime(),
-  totalCents: z.int().nonnegative(),
-  accessToken: z.uuid(),
-});
-
-function restoreReceipts(): z.infer<typeof receipt>[] {
-  try {
-    return receipt.array().parse(JSON.parse(read(receiptsKey) ?? '[]'));
-  } catch { return []; }
-}
 
 function read(key: string) {
   try { return localStorage.getItem(key); } catch { return null; }
@@ -36,10 +21,15 @@ function save(key: string, value: unknown) {
 
 function restoreSaved(): number[] {
   try {
-    const items = JSON.parse(read(savedKey) ?? '[]');
-    return Array.isArray(items) ? items.filter(Number.isSafeInteger) : [];
+    const items = JSON.parse(read(savedKey) ?? '[]') as unknown;
+    return Array.isArray(items) ? items.filter((id): id is number => Number.isSafeInteger(id)) : [];
   } catch { return []; }
 }
+
+// What the shopper asked for before they had to register or sign in.
+type CheckoutStep = 'checkout' | 'abandon';
+
+const isSignedOut = (error: unknown) => error instanceof ApiError && error.status === 401;
 
 export function useShop() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -47,13 +37,14 @@ export function useShop() {
   const [catalogError, setCatalogError] = useState(false);
   const [cart, setCart] = useState(() => restoreCart(read(cartKey)));
   const [saved, setSaved] = useState(restoreSaved);
-  const [receipts, setReceipts] = useState(restoreReceipts);
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState('');
   const [placing, setPlacing] = useState(false);
+  const [accountStep, setAccountStep] = useState<CheckoutStep | null>(null);
   const sending = useRef(false);
   const request = useRef<AbortController | undefined>(undefined);
   const summary = summarize(cart, products);
+  const { user, refresh: refreshAccount, enter, signOut } = useAccount();
 
   const refresh = useCallback(async () => {
     request.current?.abort();
@@ -61,11 +52,7 @@ export function useShop() {
     request.current = controller;
     setLoading(true);
     try {
-      const res = await fetch('/api/products', {
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-      });
-      if (!res.ok) throw new Error();
-      const { products } = await res.json();
+      const { products } = await api<{ products: Product[] }>('/products', { signal: controller.signal });
       if (!controller.signal.aborted) {
         setProducts(products);
         setCatalogError(false);
@@ -87,7 +74,6 @@ export function useShop() {
       // An active checkout settles the cart itself.
       if ((key === cartKey || key === null) && !sending.current) setCart(restoreCart(read(cartKey)));
       if (key === savedKey || key === null) setSaved(restoreSaved());
-      if (key === receiptsKey || key === null) setReceipts(restoreReceipts());
     }
     window.addEventListener('storage', sync);
     return () => window.removeEventListener('storage', sync);
@@ -118,29 +104,36 @@ export function useShop() {
     save(savedKey, next);
   }
 
-  function recordOrder(placed: Order, accessToken: string) {
-    const link = receipt.parse({ ...placed, accessToken });
-    const latest = canStore ? restoreReceipts() : receipts;
-    const next = [link, ...latest.filter(item => item.id !== link.id)];
-    save(receiptsKey, next);
-    setReceipts(next);
+  function recordOrder(placed: Order) {
     updateCart({ items: [] });
     setOrder(placed);
   }
 
   // One tab at a time may settle the shared bag, and only the bag the shopper
   // sees. Another tab may have placed or changed it while this one waited.
-  async function settle(run: () => Promise<void>) {
+  // Only accounts can order, so the bag asks for one first and then resumes.
+  async function settle(step: CheckoutStep, run: () => Promise<void>) {
     if (sending.current) return;
     sending.current = true;
     setPlacing(true);
+    setAccountStep(null);
     setError('');
     try {
       await navigator.locks.request('forma.checkout', async () => {
         const latest = latestCart();
-        if (JSON.stringify(latest) === JSON.stringify(cart)) return run();
-        setCart(latest);
-        setError('Your bag changed in another tab. Check it and My orders before trying again.');
+        if (JSON.stringify(latest) !== JSON.stringify(cart)) {
+          setCart(latest);
+          setError('Your bag changed in another tab. Check it and My orders before trying again.');
+          return;
+        }
+        if (!user && !await refreshAccount()) return setAccountStep(step);
+        try {
+          await run();
+        } catch (e) {
+          if (!isSignedOut(e)) throw e;
+          await refreshAccount();
+          setAccountStep(step);
+        }
       });
     } finally {
       sending.current = false;
@@ -149,8 +142,8 @@ export function useShop() {
   }
 
   async function checkout() {
-    if (!cart.attempt && (!summary.valid || catalogError || loading)) return;
-    await settle(async () => {
+    if (!cart.attempt && (!summary.valid || catalogError || loading)) return setAccountStep(null);
+    await settle('checkout', async () => {
       // Persist the exact request before sending it. Even a page reload after a
       // lost response must reuse the key and original displayed prices.
       const attempt = cart.attempt ?? {
@@ -160,24 +153,25 @@ export function useShop() {
       const items = cart.items.map((item, i) => ({ ...item, expectedPriceCents: attempt.prices[i] }));
       updateCart({ items: cart.items, attempt });
       try {
-        const res = await fetch('/api/orders', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': attempt.key },
-          body: JSON.stringify({ items }),
-          signal: AbortSignal.timeout(15000),
+        const { order: placed } = await api<{ order: Order }>('/orders', {
+          method: 'POST', body: { items }, checkoutKey: attempt.key, timeout: 15_000,
         });
-        const data = await res.json();
-        if (res.ok && data.order && data.accessToken) {
-          recordOrder(data.order, data.accessToken);
-        } else if ([400, 404, 409].includes(res.status) && data.error) {
-          updateCart({ items: cart.items });
-          const product = products.find(p => p.id === data.error.productId);
-          setError([product?.name, data.error.message].filter(Boolean).join(' — '));
-        } else {
-          throw new Error('Unknown checkout result');
-        }
+        recordOrder(placed);
         void refresh();
-      } catch {
+      } catch (e) {
+        if (isSignedOut(e)) {
+          // This request created nothing, but an earlier attempt still might have.
+          updateCart(cart);
+          throw e;
+        }
+        if (e instanceof ApiError && [400, 404, 409].includes(e.status)) {
+          // The server rejected the order, so the bag can be edited again.
+          updateCart({ items: cart.items });
+          const product = products.find(p => p.id === e.productId);
+          setError([product?.name, e.message].filter(Boolean).join(' — '));
+          void refresh();
+          return;
+        }
         // The order may have committed. Leave the attempt intact for a safe retry.
         updateCart({ items: cart.items, attempt });
         setError('We couldn’t confirm the result. Retry to check this same order.');
@@ -190,28 +184,28 @@ export function useShop() {
   async function abandon() {
     const { items, attempt } = cart;
     if (!attempt) return;
-    await settle(async () => {
+    await settle('abandon', async () => {
       try {
-        const res = await fetch('/api/checkout', {
-          method: 'DELETE',
-          headers: { 'Idempotency-Key': attempt.key },
-          signal: AbortSignal.timeout(15000),
+        const { order: placed } = await api<{ order: Order | null }>('/checkout', {
+          method: 'DELETE', checkoutKey: attempt.key, timeout: 15_000,
         });
-        if (!res.ok) throw new Error('Unknown checkout result');
-        const data = await res.json();
-        if (data.order) recordOrder(data.order, data.accessToken);
+        if (placed) recordOrder(placed);
         else updateCart({ items });
         void refresh();
-      } catch {
+      } catch (e) {
+        if (isSignedOut(e)) throw e;
         setError('We couldn’t reach the store to cancel this checkout. Please try again.');
       }
     });
   }
 
   return {
+    user, refreshAccount, signOut,
+    register: (fields: AccountFields) => enter('/account', fields),
+    signIn: (fields: AccountFields) => enter('/session', fields),
     products, refresh, loading, catalogError, saved, toggleSaved,
-    ...summary, items: cart.items, change, checkout, abandon, order, receipts, error, placing,
-    retry: Boolean(cart.attempt), clearReceipt: () => setOrder(null),
+    ...summary, items: cart.items, change, checkout, abandon, order, error, placing, accountStep,
+    retry: Boolean(cart.attempt), leaveCheckout: () => { setOrder(null); setAccountStep(null); },
   };
 }
 

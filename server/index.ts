@@ -2,49 +2,61 @@ import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import express from 'express';
+import type { ViteDevServer } from 'vite';
 import { createApp } from './app.js';
 import { bootstrap } from './bootstrap.js';
+import { loadConfig } from './config.js';
+import { expireUnpaidOrders } from './orders.js';
 
 const dev = process.argv.includes('--dev');
 if (!dev && !existsSync('dist/index.html')) {
   throw new Error('Build the storefront first with npm run build, or run npm run dev.');
 }
 
-const db = await bootstrap(true, process.argv.includes('--test-db'));
+const config = loadConfig();
+const db = await bootstrap(config, { temporary: process.argv.includes('--test-db') });
 let stopping = false;
 db.pool.on('error', error => {
   if (!stopping) console.error('Idle database connection lost.', error.message);
 });
-// The store listens only on loopback. A fresh local demo credential means
+// The store listens only on loopback by default. A fresh local credential means
 // reviewers can try fulfillment without a shared password in the repository.
-const configuredToken = process.env.STAFF_TOKEN?.trim();
-const staffToken = configuredToken || randomBytes(24).toString('base64url');
-if (!/^[A-Za-z0-9_-]{24,128}$/.test(staffToken)) {
-  await db.close();
-  throw new Error('STAFF_TOKEN must be 24–128 letters, numbers, underscores or hyphens.');
-}
-const app = createApp(db.pool, staffToken);
+const staffToken = config.STAFF_TOKEN ?? randomBytes(24).toString('base64url');
+const app = createApp(db.pool, {
+  staffToken,
+  contentSecurityPolicy: !dev,
+  rateLimit: config.RATE_LIMIT,
+  secureCookies: config.SECURE_COOKIES,
+  trustProxy: config.TRUST_PROXY,
+});
 const server = createServer(app);
-const port = Number(process.env.PORT ?? 3000);
 
+let vite: ViteDevServer | undefined;
 if (dev) {
   const { createServer: viteServer } = await import('vite');
-  const vite = await viteServer({ server: { middlewareMode: true, hmr: { server } } });
+  vite = await viteServer({ server: { middlewareMode: true, hmr: { server } } });
   app.use(vite.middlewares);
-  server.once('close', () => void vite.close());
 } else {
+  // Vite puts a content hash in asset names, so browsers can keep them.
+  app.use('/assets', express.static('dist/assets', { immutable: true, maxAge: '1y' }));
   app.use(express.static('dist'));
 }
 
-server.once('error', async error => {
+// Release the stock of orders nobody paid for.
+const sweep = setInterval(() => {
+  expireUnpaidOrders(db.pool).catch((error: unknown) => {
+    if (!stopping) console.error('Could not expire unpaid orders.', error);
+  });
+}, 60_000);
+
+server.once('error', error => {
   console.error(error.message);
-  await db.close();
-  process.exit(1);
+  void db.close().finally(() => process.exit(1));
 });
 
-server.listen(port, '127.0.0.1', () => {
-  console.log(`Forma is ready at http://127.0.0.1:${port}`);
-  if (!configuredToken) console.log('Local staff token for Manage orders:', staffToken);
+server.listen(config.PORT, config.HOST, () => {
+  console.log(`Forma is ready at http://${config.HOST === '0.0.0.0' ? 'localhost' : config.HOST}:${config.PORT}`);
+  if (!config.STAFF_TOKEN) console.log('Local staff token for Manage orders:', staffToken);
 });
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
@@ -53,6 +65,10 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.prependOnceListener(signal, () => {
     if (stopping) return;
     stopping = true;
+    clearInterval(sweep);
     server.close(() => void db.pool.end());
+    // Open browser tabs hold a hot-reload socket that would block the close above.
+    void vite?.close();
+    setTimeout(() => { server.closeAllConnections(); }, 8000).unref();
   });
 }

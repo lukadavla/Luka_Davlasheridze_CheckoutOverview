@@ -44,7 +44,7 @@ export default function App() {
         {shop.retry && !shop.placing && !panel &&
           <div className="notice">Checkout needs confirmation. <button onClick={() => setPanel('bag')}>Open bag</button></div>}
         {shop.order && !panel &&
-          <div className="notice" role="status">Your order was placed. <button onClick={() => setPanel('bag')}>View receipt</button></div>}
+          <div className="notice" role="status">Your order was placed and awaits payment. <button onClick={() => setPanel('bag')}>Continue</button></div>}
         <Catalog shop={shop} view={setPanel} />
       </main>
       <footer className="wrap">

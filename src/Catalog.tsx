@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUpDown, ChevronDown, Heart, Minus, Plus } from 'lucide-react';
 import type { Product } from '../shared/types.js';
 import { money, quantityOf } from './cart.js';
@@ -33,6 +33,17 @@ export function Stepper({ id, name, quantity, max, shop }: {
 function Card({ product, shop, view }: ItemProps & { view: () => void }) {
   const { id, name, image, stock, priceCents, category } = product;
   const quantity = quantityOf(shop.items, id);
+  const inBag = quantity > 0;
+  const tools = useRef<HTMLDivElement>(null);
+  const changed = useRef(false);
+  // Adding swaps the button for a stepper, and removing swaps it back. Keep
+  // keyboard focus on the control that replaced the one just used.
+  useEffect(() => {
+    if (changed.current && document.activeElement === document.body) {
+      tools.current?.querySelector<HTMLButtonElement>('.quick-add, .stepper button')?.focus();
+    }
+    changed.current = false;
+  }, [inBag]);
   return (
     <article className="product-card">
       <button className="product-link" onClick={view} aria-label={'View ' + name}>
@@ -44,10 +55,10 @@ function Card({ product, shop, view }: ItemProps & { view: () => void }) {
         </div>
         <p className="category">{category}</p>
       </button>
-      <div className="card-tools">
+      <div className="card-tools" ref={tools} onClick={() => { changed.current = true; }}>
         <SaveButton product={product} shop={shop} />
         {stock === 0 ? <span className="stock-label">Sold out</span> :
-          quantity > 0 ?
+          inBag ?
             <Stepper id={id} name={name} quantity={quantity} max={Math.min(stock, 99)} shop={shop} /> :
             <button className="quick-add" aria-label={'Add ' + name + ' to bag'}
               disabled={shop.retry} onClick={() => shop.change(id, 1)}>
@@ -98,7 +109,7 @@ export function Catalog({ shop, view }: { shop: Shop; view: (p: Product) => void
       </div>
       {shop.catalogError &&
         <div className="notice" role="alert">
-          Couldn’t refresh the collection. <button onClick={shop.refresh}>Try again</button>
+          Couldn’t refresh the collection. <button onClick={() => void shop.refresh()}>Try again</button>
         </div>}
       {shop.loading && !shop.products.length ?
         <div className="grid" aria-label="Loading products" aria-busy="true">

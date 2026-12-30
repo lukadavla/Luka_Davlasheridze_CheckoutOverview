@@ -1,7 +1,8 @@
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
-import { canTransition } from '../shared/lifecycle.js';
-import type { Order, OrderStatus } from '../shared/types.js';
+import { canTransition, paymentWindowMinutes } from '../shared/lifecycle.js';
+import type { Order, OrderPage, OrderStatus } from '../shared/types.js';
+import { ShopError } from './errors.js';
 import { transaction } from './transaction.js';
 
 const line = z.strictObject({
@@ -24,18 +25,9 @@ export const checkout = z.object({
 
 type Checkout = z.infer<typeof checkout>;
 type Line = z.infer<typeof line>;
-export type OrderAccess = { staff: true } | { staff: false; token: string };
-
-export class OrderError extends Error {
-  readonly code: string;
-  readonly productId?: number;
-
-  constructor(code: string, message: string, productId?: number) {
-    super(message);
-    this.code = code;
-    this.productId = productId;
-  }
-}
+// Staff open every order. A shopper opens only the orders of their account.
+export type OrderAccess = { staff: true } | { staff: false; userId: number };
+const everything: OrderAccess = { staff: true };
 
 // A stuck row lock must not hold a pooled connection until the pool runs dry.
 // One statement can wait for several locks in turn, so cap its total time too.
@@ -54,14 +46,14 @@ async function reserveItem(db: PoolClient, orderId: number, item: Line) {
   if (!product) {
     const found = await db.query('SELECT 1 FROM products WHERE id = $1', [productId]);
     if (!found.rowCount) {
-      throw new OrderError('PRODUCT_NOT_FOUND', 'This product is no longer available.', productId);
+      throw new ShopError('PRODUCT_NOT_FOUND', 'This product is no longer available.', productId);
     }
-    throw new OrderError('INSUFFICIENT_STOCK', 'There is not enough stock for this quantity.', productId);
+    throw new ShopError('INSUFFICIENT_STOCK', 'There is not enough stock for this quantity.', productId);
   }
 
   // The displayed price can veto a purchase but can never set its price.
   if (expectedPriceCents !== undefined && expectedPriceCents !== product.price_cents) {
-    throw new OrderError('PRICE_CHANGED', 'The price has changed. Review your bag and try again.', productId);
+    throw new ShopError('PRICE_CHANGED', 'The price has changed. Review your bag and try again.', productId);
   }
   await db.query(
     `INSERT INTO order_items (order_id, product_id, name, unit_price_cents, quantity)
@@ -105,27 +97,38 @@ function formatOrder(row: OrderRow): Order {
   };
 }
 
-export async function listOrders(pool: Pool) {
-  const { rows } = await pool.query<OrderRow>(orderQuery + ' ORDER BY o.created_at DESC, o.id DESC');
-  return rows.map(formatOrder);
+/** Newest first. Omit `userId` to list every customer's orders for staff. */
+export async function listOrders(pool: Pool, { limit = 50, before, userId }: {
+  limit?: number; before?: number; userId?: number;
+} = {}): Promise<OrderPage> {
+  const { rows } = await pool.query<OrderRow>(
+    `${orderQuery}
+     WHERE ($1::integer IS NULL OR o.id < $1) AND ($2::integer IS NULL OR o.user_id = $2)
+     ORDER BY o.id DESC LIMIT $3`,
+    [before, userId, limit + 1],
+  );
+  const orders = rows.slice(0, limit).map(formatOrder);
+  return { orders, nextCursor: rows.length > limit ? orders.at(-1)?.id ?? null : null };
 }
 
-const orderScope = ' WHERE o.id = $1 AND ($2::text IS NULL OR o.access_token::text = $2)';
+const orderScope = ` WHERE o.id = $1 AND ($2::boolean OR o.user_id = $3::integer)`;
+
+function scope(id: number, access: OrderAccess): unknown[] {
+  return access.staff ? [id, true, null] : [id, false, access.userId];
+}
 
 export async function readOrder(db: Pool | PoolClient, id: number, access: OrderAccess) {
-  const { rows: [row] } = await db.query<OrderRow>(orderQuery + orderScope, [id, access.staff ? null : access.token]);
-  if (!row) throw new OrderError('ORDER_NOT_FOUND', 'Order not found.');
+  const { rows: [row] } = await db.query<OrderRow>(orderQuery + orderScope, scope(id, access));
+  if (!row) throw new ShopError('ORDER_NOT_FOUND', 'Order not found.');
   return formatOrder(row);
 }
-
-type Receipt = { id: number; access_token: string };
 
 // Checkout and abandonment of the same key take turns, so exactly one wins.
 async function lockCheckout(db: PoolClient, key: string) {
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [key.toLowerCase()]);
 }
 
-async function placeOrder(db: PoolClient, { key, body }: Checkout) {
+async function placeOrder(db: PoolClient, { key, body }: Checkout, userId: number) {
   // Acquire product locks in a consistent order and compare retries independent
   // of the order in which the frontend happened to list the same products.
   const items = [...body.items].sort((a, b) => a.productId - b.productId);
@@ -134,26 +137,27 @@ async function placeOrder(db: PoolClient, { key, body }: Checkout) {
     await lockCheckout(db, key);
     const abandoned = await db.query('SELECT 1 FROM abandoned_checkouts WHERE idempotency_key = $1', [key]);
     if (abandoned.rowCount) {
-      throw new OrderError('CHECKOUT_ABANDONED', 'This checkout was cancelled. Review your bag and try again.');
+      throw new ShopError('CHECKOUT_ABANDONED', 'This checkout was cancelled. Review your bag and try again.');
     }
   }
   // Claim the key before changing stock. Concurrent inserts for the same key
   // wait for this transaction to commit or roll back at the unique constraint.
-  const { rows: [inserted] } = await db.query<Receipt>(
-    `INSERT INTO orders (idempotency_key, request_items, subtotal_cents, total_cents)
-     VALUES ($1, $2, 0, 0)
-     ON CONFLICT (idempotency_key) DO NOTHING RETURNING id, access_token`,
-    [key, requestItems],
+  const { rows: [inserted] } = await db.query<{ id: number }>(
+    `INSERT INTO orders (idempotency_key, request_items, user_id, subtotal_cents, total_cents)
+     VALUES ($1, $2, $3, 0, 0)
+     ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
+    [key, requestItems, userId],
   );
   if (!inserted) {
-    const { rows: [original] } = await db.query<Receipt>(
-      'SELECT id, access_token FROM orders WHERE idempotency_key = $1 AND request_items = $2::jsonb',
-      [key, requestItems],
+    // The key alone never reveals an order that another account placed with it.
+    const { rows: [original] } = await db.query<{ id: number }>(
+      'SELECT id FROM orders WHERE idempotency_key = $1 AND request_items = $2::jsonb AND user_id = $3',
+      [key, requestItems, userId],
     );
     if (!original) {
-      throw new OrderError('IDEMPOTENCY_CONFLICT', 'This checkout key was used for a different order.');
+      throw new ShopError('IDEMPOTENCY_CONFLICT', 'This checkout was already used. Review your bag and try again.');
     }
-    return { ...original, replayed: true };
+    return { id: original.id, replayed: true };
   }
 
   let subtotal = 0;
@@ -168,63 +172,103 @@ async function placeOrder(db: PoolClient, { key, body }: Checkout) {
      SELECT id, status, created_at FROM orders WHERE id = $1`,
     [inserted.id],
   );
-  return { ...inserted, replayed: false };
+  return { id: inserted.id, replayed: false };
 }
 
-export async function createOrder(pool: Pool, request: Checkout) {
+export async function createOrder(pool: Pool, request: Checkout, userId: number) {
   return transaction(pool, async db => {
-    const { id, access_token, replayed } = await placeOrder(db, request);
-    const order = await readOrder(db, id, { staff: false, token: access_token });
-    return { order, accessToken: access_token, replayed };
+    const { id, replayed } = await placeOrder(db, request, userId);
+    return { order: await readOrder(db, id, everything), replayed };
   }, limits);
 }
 
-/** Return the order placed with this key, or guarantee that none ever will be. */
-export async function abandonCheckout(pool: Pool, key: string) {
+/** Return the shopper's order for this key, or guarantee that it never creates one. */
+export async function abandonCheckout(pool: Pool, key: string, userId: number) {
   return transaction(pool, async db => {
     await lockCheckout(db, key);
-    const { rows: [placed] } = await db.query<Receipt>(
-      'SELECT id, access_token FROM orders WHERE idempotency_key = $1', [key],
+    const { rows: [placed] } = await db.query<{ id: number; user_id: number | null }>(
+      'SELECT id, user_id FROM orders WHERE idempotency_key = $1', [key],
     );
-    if (placed) {
-      const order = await readOrder(db, placed.id, { staff: false, token: placed.access_token });
-      return { order, accessToken: placed.access_token };
-    }
+    if (placed) return { order: placed.user_id === userId ? await readOrder(db, placed.id, everything) : null };
     await db.query('INSERT INTO abandoned_checkouts (idempotency_key) VALUES ($1) ON CONFLICT DO NOTHING', [key]);
     return { order: null };
   }, limits);
+}
+
+/** Lock the order, then return the statuses it has reached. The last is current. */
+async function lockOrder(db: PoolClient, id: number, access: OrderAccess) {
+  const { rowCount } = await db.query('SELECT 1 FROM orders o' + orderScope + ' FOR UPDATE', scope(id, access));
+  if (!rowCount) throw new ShopError('ORDER_NOT_FOUND', 'Order not found.');
+  const { rows } = await db.query<{ status: OrderStatus }>(
+    'SELECT status FROM order_status_history WHERE order_id = $1 ORDER BY id', [id],
+  );
+  return rows.map(row => row.status);
+}
+
+// The caller must hold the order lock.
+async function advance(db: PoolClient, id: number, past: OrderStatus[], status: OrderStatus) {
+  if (!canTransition(past, status)) {
+    throw new ShopError('INVALID_TRANSITION', `Cannot change a ${past.at(-1)} order to ${status}.`);
+  }
+  if (status === 'cancelled') {
+    // Lock products in the same order as checkout. Stock, order state and
+    // the history entry are committed together or rolled back together.
+    const { rows } = await db.query<{ product_id: number; quantity: number }>(
+      'SELECT product_id, quantity FROM order_items WHERE order_id = $1 ORDER BY product_id',
+      [id],
+    );
+    for (const item of rows) {
+      await db.query('UPDATE products SET stock = stock + $2 WHERE id = $1', [item.product_id, item.quantity]);
+    }
+  }
+  await db.query('UPDATE orders SET status = $2 WHERE id = $1', [id, status]);
+  await db.query('INSERT INTO order_status_history (order_id, status) VALUES ($1, $2)', [id, status]);
 }
 
 export async function changeStatus(pool: Pool, id: number, status: OrderStatus, access: OrderAccess) {
   return transaction(pool, async db => {
     // Serialize changes to this order before checking whether it can still
     // be cancelled. A second cancellation sees the terminal state.
-    const { rows: [row] } = await db.query<{ status: OrderStatus }>(
-      'SELECT o.status FROM orders o' + orderScope + ' FOR UPDATE',
-      [id, access.staff ? null : access.token],
-    );
-    if (!row) throw new OrderError('ORDER_NOT_FOUND', 'Order not found.');
+    const past = await lockOrder(db, id, access);
     if (!access.staff && status !== 'cancelled') {
-      throw new OrderError('FORBIDDEN', 'Only staff can advance an order.');
+      throw new ShopError('FORBIDDEN', 'Only staff can advance an order.');
     }
-    if (row.status === status) return readOrder(db, id, access);
-    if (!canTransition(row.status, status)) {
-      throw new OrderError('INVALID_TRANSITION', `Cannot change a ${row.status} order to ${status}.`);
+    if (past.at(-1) !== status) {
+      if (status === 'paid') throw new ShopError('FORBIDDEN', 'Only the customer can pay for an order.');
+      await advance(db, id, past, status);
     }
-
-    if (status === 'cancelled') {
-      // Lock products in the same order as checkout. Stock, order state and
-      // the history entry are committed together or rolled back together.
-      const { rows } = await db.query<{ product_id: number; quantity: number }>(
-        'SELECT product_id, quantity FROM order_items WHERE order_id = $1 ORDER BY product_id',
-        [id],
-      );
-      for (const item of rows) {
-        await db.query('UPDATE products SET stock = stock + $2 WHERE id = $1', [item.product_id, item.quantity]);
-      }
-    }
-    await db.query('UPDATE orders SET status = $2 WHERE id = $1', [id, status]);
-    await db.query('INSERT INTO order_status_history (order_id, status) VALUES ($1, $2)', [id, status]);
     return readOrder(db, id, access);
   }, limits);
+}
+
+/** Demo payment. A real store would record the provider's confirmation here. */
+export async function payOrder(pool: Pool, id: number, userId: number) {
+  const access: OrderAccess = { staff: false, userId };
+  return transaction(pool, async db => {
+    const past = await lockOrder(db, id, access);
+    // A repeated payment for a live order returns it unchanged.
+    if (!past.includes('paid') || past.includes('cancelled')) await advance(db, id, past, 'paid');
+    return readOrder(db, id, access);
+  }, limits);
+}
+
+/** Cancel orders that were never paid, so abandoned checkouts release their stock. */
+export async function expireUnpaidOrders(pool: Pool) {
+  const { rows } = await pool.query<{ id: number }>(
+    `SELECT id FROM orders WHERE status = 'pending' AND created_at < now() - make_interval(mins => $1)
+     ORDER BY created_at LIMIT 100`,
+    [paymentWindowMinutes],
+  );
+  let expired = 0;
+  for (const { id } of rows) {
+    // One transaction per order keeps product locks short and in a safe order.
+    await transaction(pool, async db => {
+      // Payment may have won since the query above. Never cancel a paid order.
+      const past = await lockOrder(db, id, everything);
+      if (past.at(-1) !== 'pending') return;
+      await advance(db, id, past, 'cancelled');
+      expired += 1;
+    }, limits);
+  }
+  return expired;
 }

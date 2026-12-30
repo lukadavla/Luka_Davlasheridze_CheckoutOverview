@@ -3,9 +3,10 @@ import { ArrowRight, ChevronLeft, ChevronRight, Heart, Search, ShoppingBag, X } 
 import type { Product } from '../shared/types.js';
 import type { Shop } from './useShop.js';
 import { money, quantityOf } from './cart.js';
+import { matchesSearch } from './search.js';
 import { SaveButton } from './Catalog.js';
 import { Bag } from './Bag.js';
-import { Orders } from './Orders.js';
+import { MyOrders, StaffOrders } from './Orders.js';
 
 export type Panel = 'saved' | 'bag' | 'search' | 'about' | 'orders' | 'staff' | Product;
 const headings = { saved: 'Saved items', bag: 'Shopping bag', search: 'Search', about: 'About Forma',
@@ -51,7 +52,7 @@ function About() {
       <h3>How shopping works</h3>
       <p>Use the heart to save a favorite, or the plus button to add a piece to your bag. Both lists stay in this browser.</p>
       <h3>About checkout</h3>
-      <p>This is a demo store. Placing an order saves it and updates available stock, without taking payment or arranging delivery. Prices are in US dollars.</p>
+      <p>This is a demo store. Create an account to place an order, pay for it and track it. Unpaid orders are reserved for 30 minutes. Payment is simulated and nothing is delivered. Prices are in US dollars.</p>
     </div>
   );
 }
@@ -77,11 +78,11 @@ export function Drawer({ shop, panel, setPanel }: {
 
   const title = typeof panel === 'string' ? headings[panel] : panel.category;
   const close = () => {
-    shop.clearReceipt();
+    shop.leaveCheckout();
     setPanel(null);
   };
   const matches = shop.products.filter(p => panel === 'saved' ? shop.saved.includes(p.id) :
-    [p.name, p.category, p.material, p.description].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+    matchesSearch(p, query));
 
   return (
     <dialog ref={dialog} className="drawer" aria-label={title}
@@ -98,20 +99,21 @@ export function Drawer({ shop, panel, setPanel }: {
         </div>
         {typeof panel === 'object' && <Details product={panel} shop={shop} bag={() => setPanel('bag')} />}
         {panel === 'bag' && <Bag shop={shop} close={close} track={() => setPanel('orders')} />}
-        {(panel === 'orders' || panel === 'staff') && <Orders shop={shop} staff={panel === 'staff'} />}
+        {panel === 'orders' && <MyOrders shop={shop} />}
+        {panel === 'staff' && <StaffOrders shop={shop} />}
         {panel === 'about' && <About />}
         {(panel === 'search' || panel === 'saved') && <>
           {panel === 'search' &&
             <label className="search-bar">
               <Search size={20} />
               <input ref={search} value={query} onChange={e => setQuery(e.target.value)} type="search"
-                aria-label="Search products" placeholder="Search the collection" />
+                aria-label="Search products" placeholder="Search by name or category" />
             </label>}
           {!matches.length ?
             <div className="empty">
               {panel === 'saved' ? <Heart size={34} /> : <Search size={34} />}
               <h3>{panel === 'saved' ? 'No saved items yet' : 'No matches found'}</h3>
-              <p className="muted">{panel === 'saved' ? 'Tap a heart to save an item here.' : 'Try another product or material.'}</p>
+              <p className="muted">{panel === 'saved' ? 'Tap a heart to save an item here.' : 'Try another product name or category.'}</p>
               <button className="primary" onClick={close}>Back to shop <ArrowRight size={18} /></button>
             </div> :
             <div className="drawer-body results">

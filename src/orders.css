@@ -11,12 +11,23 @@
 
 .staff-login { padding-top: 38px; }
 .staff-login h3 { font-size: 24px; letter-spacing: -.04em; margin: 15px 0 6px; }
-.staff-login label { display: block; font-size: 14px; font-weight: 600; margin-top: 25px; }
-.staff-login input {
+.staff-login label { margin-top: 25px; }
+.account-form { text-align: left; }
+.account-form label { display: block; font-size: 14px; font-weight: 600; }
+.account-form input {
   font-size: 16px; width: 100%; margin: 8px 0 16px; padding: 14px;
   border: 1px solid #c4c2bc; border-radius: 12px;
 }
-.staff-login .primary { width: 100%; }
+.account-form .primary, .account-form .text-action { width: 100%; }
+.account-form .text-action { margin-top: 8px; }
+.account-form .small { margin: -9px 0 16px; }
+.account-step { padding: 20px 0 24px; border-top: 1px solid var(--rule); text-align: left; }
+.account-step > .muted { font-size: 14px; }
+.account-step > h3 { font-size: 21px; letter-spacing: -.04em; margin-bottom: 4px; }
+.account-step .account-form { margin-top: 18px; }
+.orders > .account { padding-bottom: 14px; border-bottom: 1px solid var(--rule); font-weight: 570; }
+.account .muted { display: block; font-weight: 400; margin-top: 3px; }
+.status-note { font-size: 14px; margin-bottom: 18px; }
 
 .order-row {
   display: grid; grid-template-columns: 1fr auto auto auto; gap: 12px;
@@ -29,9 +40,9 @@
 .order-heading { margin: 20px 0; flex-wrap: wrap; }
 .badge { font-weight: 570; font-size: 13px; padding: 5px 11px; border-radius: 40px; }
 .badge.pending { color: #84460f; background: #fcebd4; }
-.badge.confirmed, .badge.delivered { color: #385426; background: #e7eedf; }
+.badge.paid, .badge.confirmed, .badge.delivered { color: #385426; background: #e7eedf; }
 .badge.shipped { color: #315081; background: #e5edf9; }
-.badge.cancelled { color: #823322; background: #fae6e2; }
+.badge.cancelled, .badge.refunded { color: #823322; background: #fae6e2; }
 
 .timeline { list-style: none; padding: 5px 0 28px; margin: 0 0 25px; border-bottom: 1px solid var(--rule); }
 .timeline li { display: flex; align-items: center; gap: 11px; position: relative; font-size: 15px; }
@@ -39,13 +50,17 @@
 .timeline li + li::before { content: ''; position: absolute; left: 11px; top: -20px; height: 20px; width: 1px; background: #cdcdc8; }
 .timeline li > span { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: white; }
 .timeline .cancelled > span, .order-actions .danger { background: #9c391e; }
-.timeline time { margin-left: auto; }
+.timeline time, .timeline small { margin-left: auto; }
+.timeline small { font-size: 13px; }
+.timeline .upcoming { color: var(--muted); }
+.timeline .upcoming > span { background: none; border: 1.5px solid #cdcdc8; }
 .order-detail h3 { font-size: 19px; letter-spacing: -.03em; }
 .order-lines { font-size: 15px; margin-top: 15px; }
 .order-lines .spread + .spread:not(.total) { margin-top: 12px; }
 .order-actions { text-align: center; }
 .order-actions .cancel { color: #983416; }
 .order-actions .primary + .text-action { margin-top: 10px; }
+.order-actions .small { margin: 8px 0 2px; text-align: center; }
 .order-actions p { text-align: left; margin-bottom: 16px; }
 
 @media (max-width: 690px) {
@@ -66,3 +81,7 @@
   .order-heading h2 { font-size: 22px; }
   footer > a:last-child { margin-left: 0; }
 }
+.checkout-account h2 { font-size: 30px; margin: 26px 0 6px; }
+.checkout-account h2:focus { outline: none; }
+.checkout-account .total { margin-top: 24px; }
+.checkout-account .account-form { margin-top: 24px; }

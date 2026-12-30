@@ -29,3 +29,14 @@ export interface Order {
   totalCents: number;
   items: OrderItem[];
 }
+
+export interface OrderPage {
+  orders: Order[];
+  /** Pass as `before` to load the next page. Null on the last page. */
+  nextCursor: number | null;
+}
+
+export interface User {
+  name: string;
+  email: string;
+}
