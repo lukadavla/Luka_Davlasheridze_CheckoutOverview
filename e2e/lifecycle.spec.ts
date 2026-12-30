@@ -104,8 +104,8 @@ test('a shopper must register to order, then pays and tracks the order to delive
   await drawer.getByRole('button', { name: 'Mark as delivered' }).click();
   await expect(drawer.getByLabel('Current status')).toHaveText('Delivered');
   await other.bringToFront();
-  await tracking.getByRole('button', { name: 'Refresh' }).click();
-  await expect(tracking.getByLabel('Current status')).toHaveText('Delivered');
+  // The open order follows the change on its own.
+  await expect(tracking.getByLabel('Current status')).toHaveText('Delivered', { timeout: 10_000 });
   await tracking.getByRole('button', { name: 'All orders' }).click();
   await tracking.getByRole('button', { name: 'Sign out' }).click();
   await expect(tracking.getByRole('button', { name: number })).toHaveCount(0);

@@ -64,7 +64,7 @@ This is a demo store. Orders and accounts persist and inventory changes. Payment
 1. Register or sign in and place an order. Only the account that owns an order can pay for it.
 2. **My orders** lists the account's orders on any device. It asks you to sign in first. On mobile, use the package icon in the header.
 3. To act as staff, open **Manage orders** in the footer. Paste the staff token printed at startup, or the private token you configured. Select the order.
-4. Choose **Confirm order**, **Mark as shipped**, then **Mark as delivered**. The staff token stays in memory only while the drawer is open. To see updates in a separate shopper tab, choose **Refresh**.
+4. Choose **Confirm order**, **Mark as shipped**, then **Mark as delivered**. The staff token stays in memory only while the drawer is open. An open order or order list checks for changes every five seconds while its tab is visible, so the shopper sees each step without reloading.
 5. Try another order. From either view, choose **Cancel order** and confirm. All reserved quantities return to inventory once. Shipment closes the cancellation window. Staff can mark a cancelled order as refunded if it was paid.
 
 Stock is deducted when an order becomes pending. An order that is not paid within 30 minutes is cancelled automatically and its stock is released. Each status update locks the order row, checks its history and writes a new entry in the same transaction as any inventory changes. Repeating the current status has no additional effect. If two updates compete, such as payment and expiry, only one can succeed.
@@ -194,6 +194,7 @@ Staff share one credential in this demo. A public deployment would need individu
 | `shared/types.ts` | Product and order response types |
 | `shared/lifecycle.ts` | Status transitions shared by the API and UI |
 | `src/Orders.tsx` | Tracking, payment, cancellation and staff controls |
+| `src/useLive.ts` | Loading and automatic updates for orders |
 | `src/search.ts` | Search by product name and category |
 | `src/AccountForm.tsx` and `src/useAccount.ts` | Registration, sign-in and session state |
 | `server/app.ts` | HTTP routes and error handling |
