@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { fillRegistration, signUp } from './account.js';
 
 const drawer = (page: Page) => page.getByRole('dialog');
 
@@ -12,6 +13,8 @@ async function openBag(page: Page) {
 
 const place = (page: Page) => drawer(page).getByRole('button', { name: 'Place order' }).click();
 const placed = (page: Page) => expect(drawer(page).getByRole('heading', { name: 'Order placed' })).toBeVisible();
+
+test.beforeEach(({ context }) => signUp(context.request).then(() => {}));
 
 test('keeps the receipts of orders placed in two tabs', async ({ page, context }) => {
   const other = await context.newPage();
@@ -122,4 +125,20 @@ test('shows the receipt when a cancelled checkout had already gone through', asy
   await place(page);
   await drawer(page).getByRole('button', { name: 'Cancel checkout and edit bag' }).click();
   await placed(page);
+});
+
+test('signing in from one tab signs in the others', async ({ page, context }) => {
+  await context.clearCookies();
+  const other = await context.newPage();
+  for (const tab of [other, page]) {
+    await tab.bringToFront();
+    await tab.goto('/');
+    await tab.getByRole('button', { name: 'My orders' }).click();
+  }
+  await drawer(page).getByRole('button', { name: 'Create a new account' }).click();
+  await fillRegistration(page, `tabs-${Date.now()}-${Math.random()}@example.com`);
+  await drawer(page).getByRole('button', { name: 'Create account' }).click();
+  await expect(drawer(page).getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await other.bringToFront();
+  await expect(drawer(other).getByRole('button', { name: 'Sign out' })).toBeVisible();
 });

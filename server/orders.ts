@@ -25,8 +25,8 @@ export const checkout = z.object({
 
 type Checkout = z.infer<typeof checkout>;
 type Line = z.infer<typeof line>;
-// An order belongs to its account once claimed. Until then its guest token opens it.
-export type OrderAccess = { staff: true } | { staff: false; token?: string; userId?: number };
+// Staff open every order. A shopper opens only the orders of their account.
+export type OrderAccess = { staff: true } | { staff: false; userId: number };
 const everything: OrderAccess = { staff: true };
 
 // A stuck row lock must not hold a pooled connection until the pool runs dry.
@@ -111,11 +111,10 @@ export async function listOrders(pool: Pool, { limit = 50, before, userId }: {
   return { orders, nextCursor: rows.length > limit ? orders.at(-1)?.id ?? null : null };
 }
 
-const orderScope = ` WHERE o.id = $1 AND ($2::boolean OR o.user_id = $3::integer
-  OR (o.user_id IS NULL AND o.access_token::text = $4::text))`;
+const orderScope = ` WHERE o.id = $1 AND ($2::boolean OR o.user_id = $3::integer)`;
 
 function scope(id: number, access: OrderAccess): unknown[] {
-  return access.staff ? [id, true, null, null] : [id, false, access.userId, access.token];
+  return access.staff ? [id, true, null] : [id, false, access.userId];
 }
 
 export async function readOrder(db: Pool | PoolClient, id: number, access: OrderAccess) {
@@ -124,26 +123,12 @@ export async function readOrder(db: Pool | PoolClient, id: number, access: Order
   return formatOrder(row);
 }
 
-type Receipt = { id: number; access_token: string; user_id: number | null };
-
 // Checkout and abandonment of the same key take turns, so exactly one wins.
 async function lockCheckout(db: PoolClient, key: string) {
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [key.toLowerCase()]);
 }
 
-// The checkout key proves ownership, so a signed-in shopper who retries a guest
-// checkout keeps the order. An owned order no longer needs a guest token.
-async function openReceipt(db: PoolClient, receipt: Receipt, userId?: number) {
-  let owner = receipt.user_id;
-  if (owner === null && userId) {
-    await db.query('UPDATE orders SET user_id = $2 WHERE id = $1 AND user_id IS NULL', [receipt.id, userId]);
-    owner = userId;
-  }
-  const order = await readOrder(db, receipt.id, everything);
-  return { order, accessToken: owner === null ? receipt.access_token : null };
-}
-
-async function placeOrder(db: PoolClient, { key, body }: Checkout, userId?: number) {
+async function placeOrder(db: PoolClient, { key, body }: Checkout, userId: number) {
   // Acquire product locks in a consistent order and compare retries independent
   // of the order in which the frontend happened to list the same products.
   const items = [...body.items].sort((a, b) => a.productId - b.productId);
@@ -157,21 +142,22 @@ async function placeOrder(db: PoolClient, { key, body }: Checkout, userId?: numb
   }
   // Claim the key before changing stock. Concurrent inserts for the same key
   // wait for this transaction to commit or roll back at the unique constraint.
-  const { rows: [inserted] } = await db.query<Receipt>(
+  const { rows: [inserted] } = await db.query<{ id: number }>(
     `INSERT INTO orders (idempotency_key, request_items, user_id, subtotal_cents, total_cents)
      VALUES ($1, $2, $3, 0, 0)
-     ON CONFLICT (idempotency_key) DO NOTHING RETURNING id, access_token, user_id`,
+     ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
     [key, requestItems, userId],
   );
   if (!inserted) {
-    const { rows: [original] } = await db.query<Receipt>(
-      'SELECT id, access_token, user_id FROM orders WHERE idempotency_key = $1 AND request_items = $2::jsonb',
-      [key, requestItems],
+    // The key alone never reveals an order that another account placed with it.
+    const { rows: [original] } = await db.query<{ id: number }>(
+      'SELECT id FROM orders WHERE idempotency_key = $1 AND request_items = $2::jsonb AND user_id = $3',
+      [key, requestItems, userId],
     );
     if (!original) {
-      throw new ShopError('IDEMPOTENCY_CONFLICT', 'This checkout key was used for a different order.');
+      throw new ShopError('IDEMPOTENCY_CONFLICT', 'This checkout was already used. Review your bag and try again.');
     }
-    return { receipt: original, replayed: true };
+    return { id: original.id, replayed: true };
   }
 
   let subtotal = 0;
@@ -186,24 +172,24 @@ async function placeOrder(db: PoolClient, { key, body }: Checkout, userId?: numb
      SELECT id, status, created_at FROM orders WHERE id = $1`,
     [inserted.id],
   );
-  return { receipt: inserted, replayed: false };
+  return { id: inserted.id, replayed: false };
 }
 
-export async function createOrder(pool: Pool, request: Checkout, userId?: number) {
+export async function createOrder(pool: Pool, request: Checkout, userId: number) {
   return transaction(pool, async db => {
-    const { receipt, replayed } = await placeOrder(db, request, userId);
-    return { ...await openReceipt(db, receipt, userId), replayed };
+    const { id, replayed } = await placeOrder(db, request, userId);
+    return { order: await readOrder(db, id, everything), replayed };
   }, limits);
 }
 
-/** Return the order placed with this key, or guarantee that none ever will be. */
-export async function abandonCheckout(pool: Pool, key: string, userId?: number) {
+/** Return the shopper's order for this key, or guarantee that it never creates one. */
+export async function abandonCheckout(pool: Pool, key: string, userId: number) {
   return transaction(pool, async db => {
     await lockCheckout(db, key);
-    const { rows: [placed] } = await db.query<Receipt>(
-      'SELECT id, access_token, user_id FROM orders WHERE idempotency_key = $1', [key],
+    const { rows: [placed] } = await db.query<{ id: number; user_id: number | null }>(
+      'SELECT id, user_id FROM orders WHERE idempotency_key = $1', [key],
     );
-    if (placed) return openReceipt(db, placed, userId);
+    if (placed) return { order: placed.user_id === userId ? await readOrder(db, placed.id, everything) : null };
     await db.query('INSERT INTO abandoned_checkouts (idempotency_key) VALUES ($1) ON CONFLICT DO NOTHING', [key]);
     return { order: null };
   }, limits);

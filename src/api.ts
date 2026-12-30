@@ -12,7 +12,7 @@ export class ApiError extends Error {
 interface Options {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: unknown;
-  /** Guest order token or staff token. Accounts use a cookie instead. */
+  /** Staff token. Accounts use a cookie instead. */
   token?: string;
   checkoutKey?: string;
   signal?: AbortSignal;

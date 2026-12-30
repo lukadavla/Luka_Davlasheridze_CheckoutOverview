@@ -3,8 +3,10 @@ import { ArrowRight } from 'lucide-react';
 import { errorMessage } from './api.js';
 import type { Shop } from './useShop.js';
 
-export function AccountForm({ shop, initial = 'register', onDone }: {
+export function AccountForm({ shop, initial = 'register', next = '', onDone }: {
   shop: Shop; initial?: 'register' | 'signIn'; onDone?: () => void;
+  /** Completes the button label when submitting also does something else. */
+  next?: string;
 }) {
   const [mode, setMode] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -41,7 +43,7 @@ export function AccountForm({ shop, initial = 'register', onDone }: {
       {registering && <p id="password-hint" className="small muted">At least 8 characters</p>}
       {error && <p className="notice" role="alert">{error}</p>}
       <button className="primary" disabled={busy}>
-        {busy ? 'Please wait…' : registering ? 'Create account' : 'Sign in'} <ArrowRight size={18} />
+        {busy ? 'Please wait…' : (registering ? 'Create account' : 'Sign in') + next} <ArrowRight size={18} />
       </button>
       <button type="button" className="text-action" disabled={busy}
         onClick={() => { setError(''); setMode(registering ? 'signIn' : 'register'); }}>

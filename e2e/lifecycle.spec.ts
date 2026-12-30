@@ -1,7 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { Product } from '../shared/types.js';
-
-const password = 'correct horse battery';
+import { fillRegistration, password, signUp } from './account.js';
 
 async function lampStock(page: Page) {
   const response = await page.request.get('/api/products');
@@ -12,29 +11,34 @@ async function lampStock(page: Page) {
   return lamp.stock;
 }
 
-async function buyLamp(page: Page) {
+async function placeLampOrder(page: Page) {
   await page.goto('/');
   await page.getByRole('button', { name: 'Add Dome Table Lamp to bag' }).click();
   await page.getByRole('button', { name: 'Open bag' }).click();
   const drawer = page.getByRole('dialog');
   await drawer.getByRole('button', { name: 'Place order' }).click();
+  return drawer;
+}
+
+async function orderNumber(page: Page) {
+  const drawer = page.getByRole('dialog');
   await expect(drawer.getByRole('heading', { name: 'Order placed' })).toBeFocused();
   const number = (await drawer.innerText()).match(/Order #\d+/)?.[0];
   if (!number) throw new Error('Missing order number on the receipt');
-  return { drawer, number };
+  return number;
 }
 
-test('a guest can cancel an unpaid order and recover the reserved stock', async ({ page }) => {
+test('a shopper can cancel an unpaid order and recover the reserved stock', async ({ page }) => {
   const initialStock = await lampStock(page);
-  const { drawer, number } = await buyLamp(page);
+  await signUp(page.request);
+  const drawer = await placeLampOrder(page);
+  const number = await orderNumber(page);
   expect(await lampStock(page)).toBe(initialStock - 1);
   await drawer.getByRole('button', { name: 'Close' }).click();
 
   await page.getByRole('button', { name: 'My orders' }).click();
   await drawer.getByRole('button', { name: number }).click();
   await expect(drawer.getByLabel('Current status')).toHaveText('Pending');
-  await expect(drawer.getByRole('heading', { name: 'Create your account to pay' })).toBeVisible();
-  await expect(drawer.getByRole('button', { name: /^Pay/ })).toHaveCount(0);
   await drawer.getByRole('button', { name: 'Cancel order' }).click();
   await drawer.getByRole('button', { name: 'Confirm cancellation' }).click();
   await expect(drawer.getByLabel('Current status')).toHaveText('Cancelled');
@@ -42,16 +46,25 @@ test('a guest can cancel an unpaid order and recover the reserved stock', async 
   expect(await lampStock(page)).toBe(initialStock);
 });
 
-test('a shopper registers after ordering, pays and tracks the order to delivery', async ({ page, browser }, testInfo) => {
+test('a shopper must register to order, then pays and tracks the order to delivery', async ({ page, browser }, testInfo) => {
   const token = testInfo.config.webServer?.env?.STAFF_TOKEN;
   if (!token) throw new Error('Missing test server staff token');
   const email = `ada-${testInfo.project.name}-${Date.now()}@example.com`;
-  const { drawer, number } = await buyLamp(page);
+  const initialStock = await lampStock(page);
+  const drawer = await placeLampOrder(page);
+  const step = drawer.getByRole('heading', { name: 'Create your account' });
+  await expect(step).toBeFocused();
+  await drawer.getByRole('button', { name: 'Back to bag' }).click();
+  await expect(drawer).toContainText('Dome Table Lamp');
+  await drawer.getByRole('button', { name: 'Place order' }).click();
+  await expect(step).toBeVisible();
+  expect(await lampStock(page)).toBe(initialStock);
 
-  await drawer.getByLabel('Full name').fill('Ada Lovelace');
-  await drawer.getByLabel('Email').fill(email);
-  await drawer.getByLabel('Password').fill(password);
-  await drawer.getByRole('button', { name: 'Create account' }).click();
+  await fillRegistration(page, email);
+  await drawer.getByRole('button', { name: 'Create account and place order' }).click();
+  const number = await orderNumber(page);
+  expect(await lampStock(page)).toBe(initialStock - 1);
+  await drawer.getByRole('button', { name: 'Continue to payment' }).click();
   await expect(drawer.getByLabel('Current status')).toHaveText('Pending');
   await drawer.getByRole('button', { name: 'Pay $169' }).click();
   await expect(drawer.getByLabel('Current status')).toHaveText('Paid');
@@ -105,13 +118,13 @@ test('a signed-in shopper goes straight from checkout to payment', async ({ page
   await page.getByRole('button', { name: 'My orders' }).click();
   const drawer = page.getByRole('dialog');
   await drawer.getByRole('button', { name: 'Create a new account' }).click();
-  await drawer.getByLabel('Full name').fill('Grace Hopper');
-  await drawer.getByLabel('Email').fill(`grace-${testInfo.project.name}-${Date.now()}@example.com`);
-  await drawer.getByLabel('Password').fill(password);
+  await fillRegistration(page, `grace-${testInfo.project.name}-${Date.now()}@example.com`);
   await drawer.getByRole('button', { name: 'Create account' }).click();
   await expect(drawer.getByText('No orders yet')).toBeVisible();
 
-  const { number } = await buyLamp(page);
+  await drawer.getByRole('button', { name: 'Close' }).click();
+  await placeLampOrder(page);
+  const number = await orderNumber(page);
   await drawer.getByRole('button', { name: 'Continue to payment' }).click();
   await drawer.getByRole('button', { name: 'Pay $169' }).click();
   await expect(drawer.getByLabel('Current status')).toHaveText('Paid');

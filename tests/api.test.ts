@@ -28,35 +28,38 @@ beforeEach(async () => {
     VALUES
       (1, 'Tray', 'Objects', 'Desk tray', 'Oak', '20 cm', '/tray.webp', 1999, 5),
       (2, 'Lamp', 'Lighting', 'Desk lamp', 'Steel', '30 cm', '/lamp.webp', 5050, 1);
+    INSERT INTO users (name, email, password_hash) VALUES ('Shopper', 'shopper@example.com', 'unused');
+    INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (sha256('shopper'), 1, now() + interval '1 hour');
   `);
 });
 
+// Signed in by the fixture above, which avoids hashing a password in every test.
+const shopper = 'forma_session=shopper';
 const tray = { productId: 1, quantity: 2 };
 const lamp = { productId: 2, quantity: 1 };
 
-function checkout(items: object[], key?: string) {
-  const req = request(app).post('/api/orders');
+function checkout(items: object[], key?: string, cookie = shopper) {
+  const req = request(app).post('/api/orders').set('Cookie', cookie);
   if (key) req.set('Idempotency-Key', key);
   return req.send({ items });
 }
 
-function getOrder(id: number, token = staffToken) {
-  return request(app).get(`/api/orders/${id}`).auth(token, { type: 'bearer' });
+function getOrder(id: number) {
+  return request(app).get(`/api/orders/${id}`).auth(staffToken, { type: 'bearer' });
 }
 
-function transition(id: number, status: string, token = staffToken) {
-  return request(app).patch(`/api/orders/${id}/status`).auth(token, { type: 'bearer' }).send({ status });
+function transition(id: number, status: string) {
+  return request(app).patch(`/api/orders/${id}/status`).auth(staffToken, { type: 'bearer' }).send({ status });
 }
 
-type Claim = { id: number; accessToken: string };
 const password = 'correct horse battery';
 
-function register(email: string, ...claims: Claim[]) {
-  return request(app).post('/api/account').send({ name: 'Ada', email, password, claims });
+function register(email: string) {
+  return request(app).post('/api/account').send({ name: 'Ada', email, password });
 }
 
-function signIn(email: string, secret = password, ...claims: Claim[]) {
-  return request(app).post('/api/session').send({ email, password: secret, claims });
+function signIn(email: string, secret = password) {
+  return request(app).post('/api/session').send({ email, password: secret });
 }
 
 function cookieOf(res: request.Response) {
@@ -65,20 +68,18 @@ function cookieOf(res: request.Response) {
   return cookie;
 }
 
-function pay(id: number, cookie: string) {
+function pay(id: number, cookie = shopper) {
   return request(app).post(`/api/orders/${id}/payment`).set('Cookie', cookie);
 }
 
-function cancelAs(id: number, cookie: string) {
+function cancel(id: number, cookie = shopper) {
   return request(app).patch(`/api/orders/${id}/status`).set('Cookie', cookie).send({ status: 'cancelled' });
 }
 
-/** Check out as a guest, register to claim the order, and pay for it. */
 async function buy(items: object[]) {
-  const { body: { order, accessToken } } = await checkout(items).expect(201);
-  const cookie = cookieOf(await register(`${randomUUID()}@example.com`, { id: order.id, accessToken }).expect(201));
-  await pay(order.id, cookie).expect(200);
-  return { id: order.id as number, cookie, accessToken: accessToken as string };
+  const { body: { order } } = await checkout(items).expect(201);
+  await pay(order.id).expect(200);
+  return order.id as number;
 }
 
 function expectHistory(order: Order, ...statuses: Order['status'][]) {
@@ -149,13 +150,13 @@ it.each([
   ['string quantity', { items: [{ ...tray, quantity: '1' }] }],
   ['excessive quantity', { items: [{ ...tray, quantity: 100 }] }],
 ] satisfies [string, object][])('rejects an invalid order with %s', async (_, payload) => {
-  const { body } = await request(app).post('/api/orders').send(payload).expect(400);
+  const { body } = await request(app).post('/api/orders').set('Cookie', shopper).send(payload).expect(400);
   expect(body.error.code).toBe('INVALID_REQUEST');
   await expectState([5, 1], 0, 0);
 });
 
 it('rejects malformed JSON and invalid retry keys', async () => {
-  await request(app).post('/api/orders').type('json').send('{').expect(400);
+  await request(app).post('/api/orders').set('Cookie', shopper).type('json').send('{').expect(400);
   await checkout([tray], 'invalid').expect(400);
   await expectState([5, 1], 0, 0);
 });
@@ -220,29 +221,59 @@ it('collapses concurrent retries into the same order', async () => {
   await expectState([5, 0], 1, 1);
 });
 
-it('only exposes a receipt to its guest and staff, and restricts fulfillment to staff', async () => {
-  const { body: { order, accessToken } } = await checkout([tray]).expect(201);
-  const { body: other } = await checkout([lamp]).expect(201);
-  expect(accessToken).toBeTruthy();
-  expect(other.accessToken).not.toBe(accessToken);
-  await request(app).get('/api/orders').expect(401);
-  await request(app).get('/api/orders').auth(accessToken, { type: 'bearer' }).expect(401);
-  await request(app).get(`/api/orders/${order.id}`).expect(401);
-  await request(app).patch(`/api/orders/${order.id}/status`).send({ status: 'cancelled' }).expect(401);
-  await getOrder(order.id, other.accessToken).expect(404);
-  await transition(order.id, 'cancelled', other.accessToken).expect(404);
-  await transition(order.id, 'confirmed', accessToken).expect(403);
+it('requires an account to place or abandon a checkout', async () => {
+  const key = randomUUID();
+  const place = (cookie = '') => checkout([tray], key, cookie);
+  expect((await place().expect(401)).body.error.code).toBe('UNAUTHORIZED');
+  await place('forma_session=unknown').expect(401);
+  await request(app).post('/api/orders').auth(staffToken, { type: 'bearer' }).send({ items: [tray] }).expect(401);
+  await request(app).delete('/api/checkout').set('Idempotency-Key', key).expect(401);
+  await expectState([5, 1], 0, 0);
+
+  // The refused attempts did not use up the key.
+  await place(cookieOf(await register('ada@example.com').expect(201))).expect(201);
+  await expectState([3, 1], 1, 1);
+});
+
+it('only exposes an order to its account and staff, and restricts fulfillment to staff', async () => {
+  const { body: { order } } = await checkout([tray]).expect(201);
+  const eve = cookieOf(await register('eve@example.com').expect(201));
+  const { body: { order: other } } = await checkout([lamp], undefined, eve).expect(201);
+  const path = `/api/orders/${order.id}`;
+  await request(app).get(path).expect(401);
+  await request(app).get(path).auth('guess', { type: 'bearer' }).expect(401);
+  await request(app).patch(path + '/status').send({ status: 'cancelled' }).expect(401);
+  await request(app).post(path + '/payment').expect(401);
+  await request(app).get(path).set('Cookie', eve).expect(404);
+  await pay(order.id, eve).expect(404);
+  await cancel(order.id, eve).expect(404);
+  await request(app).get(path).set('Cookie', shopper).expect(200, { order });
+  await request(app).patch(path + '/status').set('Cookie', shopper).send({ status: 'confirmed' }).expect(403);
   await getOrder(999).expect(404);
   await transition(999, 'confirmed').expect(404);
-  await getOrder(order.id, accessToken).expect(200, { order });
-  const { body } = await request(app).get('/api/orders').auth(staffToken, { type: 'bearer' }).expect(200);
-  expect(body).toEqual({ orders: [other.order, order], nextCursor: null });
-  expect(JSON.stringify(body)).not.toContain(accessToken);
+
+  const mine = (cookie: string) => request(app).get('/api/account/orders').set('Cookie', cookie);
+  await mine(shopper).expect(200, { orders: [order], nextCursor: null });
+  await mine(eve).expect(200, { orders: [other], nextCursor: null });
+  await request(app).get('/api/orders').set('Cookie', shopper).expect(401);
+  await request(app).get('/api/orders').auth(staffToken, { type: 'bearer' })
+    .expect(200, { orders: [other, order], nextCursor: null });
   await expectState([3, 0], 2, 2);
 });
 
+it('keeps a checkout key private to the account that used it', async () => {
+  const key = randomUUID();
+  const { body: { order } } = await checkout([tray], key).expect(201);
+  const eve = cookieOf(await register('eve@example.com').expect(201));
+  const reused = await checkout([tray], key, eve).expect(409);
+  expect(reused.body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+  await abandon(key, eve).expect(200, { order: null });
+  await checkout([tray], key).expect(200, { order });
+  await expectState([3, 1], 1, 1);
+});
+
 it('rejects malformed input and skipped or reversed transitions without side effects', async () => {
-  const { id } = await buy([tray]);
+  const id = await buy([tray]);
   await transition(id, 'returned').expect(400);
   await request(app).patch(`/api/orders/${id}/status`).auth(staffToken, { type: 'bearer' })
     .send({ status: 'confirmed', totalCents: 1 }).expect(400);
@@ -256,57 +287,57 @@ it('rejects malformed input and skipped or reversed transitions without side eff
 });
 
 it('records fulfillment once per step and prevents cancellation after shipping', async () => {
-  const { id, cookie } = await buy([tray, lamp]);
+  const id = await buy([tray, lamp]);
   const confirmed = await transition(id, 'confirmed').expect(200);
   await transition(id, 'confirmed').expect(200, confirmed.body);
   await transition(id, 'shipped').expect(200);
-  await cancelAs(id, cookie).expect(409);
+  await cancel(id).expect(409);
   await transition(id, 'delivered').expect(200);
   await transition(id, 'cancelled').expect(409);
   await transition(id, 'shipped').expect(409);
-  const receipt = await request(app).get(`/api/orders/${id}`).set('Cookie', cookie).expect(200);
+  const receipt = await request(app).get(`/api/orders/${id}`).set('Cookie', shopper).expect(200);
   expectHistory(receipt.body.order, 'pending', 'paid', 'confirmed', 'shipped', 'delivered');
   await expectState([3, 0], 1, 2);
 });
 
-it('lets guests cancel pending orders and replays checkout without reserving stock again', async () => {
+it('lets shoppers cancel pending orders and replays checkout without reserving stock again', async () => {
   const key = randomUUID();
-  const { body: { order, accessToken } } = await checkout([tray, lamp], key).expect(201);
-  const cancelled = await transition(order.id, 'cancelled', accessToken).expect(200);
+  const { body: { order } } = await checkout([tray, lamp], key).expect(201);
+  const cancelled = await cancel(order.id).expect(200);
   expectHistory(cancelled.body.order, 'pending', 'cancelled');
   await transition(order.id, 'confirmed').expect(409);
   const replay = await checkout([tray, lamp], key).expect(200);
-  expect(replay.body).toEqual({ order: cancelled.body.order, accessToken });
+  expect(replay.body).toEqual(cancelled.body);
   expect(replay.body.order.items).toEqual(order.items);
   await expectState([5, 1], 1, 2);
 });
 
 it('restores every quantity exactly once when staff and customer both cancel', async () => {
-  const { id, cookie } = await buy([tray, lamp]);
+  const id = await buy([tray, lamp]);
   await transition(id, 'confirmed').expect(200);
   const [staff, customer] = await race('SELECT id FROM orders FOR UPDATE',
-    transition(id, 'cancelled'), cancelAs(id, cookie));
+    transition(id, 'cancelled'), cancel(id));
   expect([staff.status, customer.status]).toEqual([200, 200]);
   expect(staff.body).toEqual(customer.body);
   expectHistory(staff.body.order, 'pending', 'paid', 'confirmed', 'cancelled');
-  await cancelAs(id, cookie).expect(200, customer.body);
+  await cancel(id).expect(200, customer.body);
   await expectState([5, 1], 1, 2);
 });
 
 it('allows exactly one winner when a confirmed order is shipped and cancelled concurrently', async () => {
-  const { id, cookie } = await buy([tray, lamp]);
+  const id = await buy([tray, lamp]);
   await transition(id, 'confirmed').expect(200);
-  const [ship, cancel] = await race('SELECT id FROM orders FOR UPDATE',
-    transition(id, 'shipped'), cancelAs(id, cookie));
-  expect([ship.status, cancel.status].sort()).toEqual([200, 409]);
-  const cancelled = cancel.status === 200;
+  const [shipping, cancelling] = await race('SELECT id FROM orders FOR UPDATE',
+    transition(id, 'shipped'), cancel(id));
+  expect([shipping.status, cancelling.status].sort()).toEqual([200, 409]);
+  const cancelled = cancelling.status === 200;
   const { body } = await getOrder(id).expect(200);
   expectHistory(body.order, 'pending', 'paid', 'confirmed', cancelled ? 'cancelled' : 'shipped');
   await expectState(cancelled ? [5, 1] : [3, 0], 1, 2);
 });
 
-function abandon(key: string) {
-  return request(app).delete('/api/checkout').set('Idempotency-Key', key);
+function abandon(key: string, cookie = shopper) {
+  return request(app).delete('/api/checkout').set('Cookie', cookie).set('Idempotency-Key', key);
 }
 
 it('blocks a late checkout once its key is abandoned', async () => {
@@ -382,34 +413,10 @@ it('survives losing the database connection during a checkout', async () => {
   await expectState([3, 1], 1, 1);
 });
 
-it('moves a guest order to the new account and retires its guest token', async () => {
-  const { body: { order, accessToken } } = await checkout([tray]).expect(201);
-  await request(app).post(`/api/orders/${order.id}/payment`).auth(accessToken, { type: 'bearer' }).expect(401);
-  const registered = await register('  Ada@Example.com ', { id: order.id, accessToken }).expect(201);
+it('signs in, signs out and stores no readable secrets', async () => {
+  const registered = await register('  Ada@Example.com ').expect(201);
   expect(registered.body).toEqual({ user: { name: 'Ada', email: 'ada@example.com' } });
   expect(registered.headers['set-cookie']?.[0]).toMatch(/HttpOnly.*SameSite=Strict/);
-  const cookie = cookieOf(registered);
-  await getOrder(order.id, accessToken).expect(404);
-  const mine = await request(app).get('/api/account/orders').set('Cookie', cookie).expect(200);
-  expect(mine.body).toEqual({ orders: [order], nextCursor: null });
-
-  // Another account cannot see, pay for, cancel or claim it.
-  const other = cookieOf(await register('eve@example.com', { id: order.id, accessToken }).expect(201));
-  await request(app).get(`/api/orders/${order.id}`).set('Cookie', other).expect(404);
-  await pay(order.id, other).expect(404);
-  await cancelAs(order.id, other).expect(404);
-  await request(app).get('/api/account/orders').set('Cookie', other).expect(200, { orders: [], nextCursor: null });
-});
-
-it('ignores claims with a wrong token', async () => {
-  const { body: { order, accessToken } } = await checkout([tray]).expect(201);
-  const cookie = cookieOf(await register('eve@example.com', { id: order.id, accessToken: randomUUID() }).expect(201));
-  await pay(order.id, cookie).expect(404);
-  await getOrder(order.id, accessToken).expect(200);
-});
-
-it('signs in, signs out and stores no readable secrets', async () => {
-  await register('ada@example.com').expect(201);
   await register('ADA@example.com').expect(409);
   const wrong = await signIn('ada@example.com', 'wrong password').expect(401);
   const unknown = await signIn('nobody@example.com').expect(401);
@@ -443,36 +450,23 @@ it.each([
     .send({ name: 'Ada', email: 'ada@example.com', password, ...change }).expect(400);
 });
 
-it('assigns a signed-in checkout to the account, including a retried guest checkout', async () => {
-  const key = randomUUID();
-  const guest = await checkout([tray], key).expect(201);
-  const cookie = cookieOf(await register('ada@example.com').expect(201));
-  const retried = await checkout([tray], key).set('Cookie', cookie).expect(200);
-  expect(retried.body).toEqual({ order: guest.body.order, accessToken: null });
-  const direct = await checkout([lamp]).set('Cookie', cookie).expect(201);
-  expect(direct.body.accessToken).toBeNull();
-  await pay(guest.body.order.id, cookie).expect(200);
-  await pay(direct.body.order.id, cookie).expect(200);
-});
-
 it('requires payment before fulfillment and accepts it once', async () => {
-  const { body: { order: { id }, accessToken } } = await checkout([tray]).expect(201);
+  const { body: { order: { id } } } = await checkout([tray]).expect(201);
   await transition(id, 'confirmed').expect(409);
   await transition(id, 'paid').expect(403);
-  const cookie = cookieOf(await register('ada@example.com', { id, accessToken }).expect(201));
-  const paid = await pay(id, cookie).expect(200);
+  const paid = await pay(id).expect(200);
   expectHistory(paid.body.order, 'pending', 'paid');
-  await pay(id, cookie).expect(200, paid.body);
+  await pay(id).expect(200, paid.body);
   await transition(id, 'confirmed').expect(200);
-  expectHistory((await pay(id, cookie).expect(200)).body.order, 'pending', 'paid', 'confirmed');
+  expectHistory((await pay(id).expect(200)).body.order, 'pending', 'paid', 'confirmed');
   await expectState([3, 1], 1, 1);
 });
 
 it('refunds only cancelled orders that were paid', async () => {
-  const { id, cookie } = await buy([tray]);
+  const id = await buy([tray]);
   await transition(id, 'refunded').expect(409);
-  await cancelAs(id, cookie).expect(200);
-  await pay(id, cookie).expect(409);
+  await cancel(id).expect(200);
+  await pay(id).expect(409);
   expectHistory((await transition(id, 'refunded').expect(200)).body.order, 'pending', 'paid', 'cancelled', 'refunded');
   const { body: unpaid } = await checkout([tray]).expect(201);
   await transition(unpaid.order.id, 'cancelled').expect(200);
@@ -482,21 +476,20 @@ it('refunds only cancelled orders that were paid', async () => {
 
 it('cancels unpaid orders after the payment window and leaves the rest alone', async () => {
   const { body: { order: late } } = await checkout([lamp]).expect(201);
-  const paid = await buy([tray]);
+  const paidId = await buy([tray]);
   await db.pool.query("UPDATE orders SET created_at = now() - interval '31 minutes'");
   const { body: { order: recent } } = await checkout([{ ...tray, quantity: 1 }]).expect(201);
   expect(await expireUnpaidOrders(db.pool)).toBe(1);
   expect(await expireUnpaidOrders(db.pool)).toBe(0);
   const status = async (id: number) => (await getOrder(id).expect(200)).body.order.status;
-  expect(await Promise.all([late.id, paid.id, recent.id].map(status))).toEqual(['cancelled', 'paid', 'pending']);
+  expect(await Promise.all([late.id, paidId, recent.id].map(status))).toEqual(['cancelled', 'paid', 'pending']);
   await expectState([2, 1], 3, 3);
 });
 
 it('never cancels an order that is paid while it expires', async () => {
-  const { body: { order: { id }, accessToken } } = await checkout([lamp]).expect(201);
-  const cookie = cookieOf(await register('ada@example.com', { id, accessToken }).expect(201));
+  const { body: { order: { id } } } = await checkout([lamp]).expect(201);
   await db.pool.query("UPDATE orders SET created_at = now() - interval '31 minutes'");
-  const [paid, expired] = await Promise.all([pay(id, cookie), expireUnpaidOrders(db.pool)]);
+  const [paid, expired] = await Promise.all([pay(id), expireUnpaidOrders(db.pool)]);
   const { body } = await getOrder(id).expect(200);
   expect([paid.status, expired]).toEqual(body.order.status === 'paid' ? [200, 0] : [409, 1]);
   await expectState([5, body.order.status === 'paid' ? 0 : 1], 1, 1);

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { signUp } from './account.js';
 
 test('browses categories, sorts, saves a favorite and opens a search result', async ({ page, isMobile }) => {
   await page.goto('/');
@@ -15,7 +16,12 @@ test('browses categories, sorts, saves a favorite and opens a search result', as
   await drawer.getByRole('button', { name: 'Close' }).click();
 
   await page.getByRole('button', { name: 'Search' }).click();
-  await page.getByRole('searchbox').fill('walnut');
+  const search = page.getByRole('searchbox');
+  await search.fill('walnut');
+  await expect(drawer).toContainText('No matches found');
+  await search.fill('lighting');
+  await expect(drawer.getByRole('button', { name: /Lamp|Lantern/ })).toHaveCount(3);
+  await search.fill('side table');
   await drawer.getByText('Stack Side Table').click();
   await expect(drawer).toContainText('Solid walnut');
   await drawer.getByRole('button', { name: 'Add to bag' }).click();
@@ -28,6 +34,8 @@ test('a stock conflict keeps the bag editable and refreshes availability', async
   const name = isMobile ? 'Loop Vase' : 'Halo Lamp';
   const productId = isMobile ? 3 : 11;
   const quantity = isMobile ? 2 : 1;
+  await signUp(page.request);
+  await signUp(request);
   await page.goto('/');
   await page.getByRole('button', { name: 'Add ' + name + ' to bag' }).click();
   await page.getByRole('button', { name: 'Add Sol Cup & Saucer to bag' }).click();

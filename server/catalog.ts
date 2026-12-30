@@ -1,7 +1,7 @@
 import type { Pool } from 'pg';
 import type { Product } from '../shared/types.js';
 
-const products: Product[] = [
+export const products: Product[] = [
   {
     id: 1, name: 'Moss Lounge Chair', category: 'Furniture', image: '/products/01.webp',
     priceCents: 64900, stock: 6, material: 'Olive bouclé', dimensions: '86 × 82 × 68 cm',

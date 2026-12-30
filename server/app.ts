@@ -124,18 +124,15 @@ export function createApp(pool: Pool, options: AppOptions = {}) {
     return token ? findSession(pool, token) : undefined;
   }
 
-  async function authorize(req: Request): Promise<OrderAccess> {
-    const token = bearer(req);
-    if (token && matches(token, staffToken)) return { staff: true };
-    const user = await currentUser(req);
-    if (!token && !user) throw new ShopError('UNAUTHORIZED', 'Sign in or provide a bearer token.');
-    return { staff: false, token, userId: user?.id };
-  }
-
   async function requireUser(req: Request) {
     const user = await currentUser(req);
     if (!user) throw new ShopError('UNAUTHORIZED', 'Create an account or sign in to continue.');
     return user;
+  }
+
+  async function authorize(req: Request): Promise<OrderAccess> {
+    if (matches(bearer(req) ?? '', staffToken)) return { staff: true };
+    return { staff: false, userId: (await requireUser(req)).id };
   }
 
   // The cookie is unreadable to scripts and never sent on cross-site requests.
@@ -186,17 +183,17 @@ export function createApp(pool: Pool, options: AppOptions = {}) {
   });
 
   app.post('/api/orders', checkoutLimit, async (req, res) => {
+    const user = await requireUser(req);
     const request = parse(checkout, { key: req.get('Idempotency-Key'), body: req.body as unknown },
       'Use 1–50 distinct products with quantities from 1 to 99 and a valid checkout key if provided.');
-    const user = await currentUser(req);
-    const { order, accessToken, replayed } = await createOrder(pool, request, user?.id);
-    res.status(replayed ? 200 : 201).json({ order, accessToken });
+    const { order, replayed } = await createOrder(pool, request, user.id);
+    res.status(replayed ? 200 : 201).json({ order });
   });
 
   app.delete('/api/checkout', checkoutLimit, async (req, res) => {
+    const user = await requireUser(req);
     const key = parse(checkoutKey, req.get('Idempotency-Key'), 'A valid checkout key is required.');
-    const user = await currentUser(req);
-    res.json(await abandonCheckout(pool, key, user?.id));
+    res.json(await abandonCheckout(pool, key, user.id));
   });
 
   app.get('/api/orders', staffLimit, async (req, res) => {

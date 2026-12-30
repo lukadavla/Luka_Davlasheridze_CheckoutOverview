@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { fillRegistration, password, signUp } from './account.js';
 
 async function openBag(page: Page) {
   const bag = page.getByRole('dialog');
@@ -10,6 +11,7 @@ async function openBag(page: Page) {
 }
 
 test.beforeEach(async ({ page }) => {
+  await signUp(page.request);
   await page.goto('/');
   await page.getByRole('button', { name: 'Add Moss Lounge Chair to bag' }).click();
 });
@@ -55,4 +57,37 @@ test('recovers the original order after a lost checkout response', async ({ page
   const key = attempts[0]?.key;
   expect(key).toBeTruthy();
   expect(attempts).toEqual([{ key, status: 201 }, { key, status: 200 }]);
+});
+
+test('asks for an account when the session ended, then places the order once', async ({ page, context }) => {
+  const statuses: number[] = [];
+  page.on('response', response => {
+    if (response.url().endsWith('/api/orders')) statuses.push(response.status());
+  });
+  const email = await signUp(page.request);
+  await page.reload();
+  const bag = await openBag(page);
+  await expect(bag.getByRole('button', { name: 'Place order' })).toBeEnabled();
+  await context.clearCookies();
+  await bag.getByRole('button', { name: 'Place order' }).click();
+  await expect(bag.getByRole('heading', { name: 'Create your account' })).toBeVisible();
+  await bag.getByRole('button', { name: 'I already have an account' }).click();
+  await bag.getByLabel('Email').fill(email);
+  await bag.getByLabel('Password').fill(password);
+  await bag.getByRole('button', { name: 'Sign in and place order' }).click();
+  await expect(bag.getByRole('heading', { name: 'Order placed' })).toBeVisible();
+  expect(statuses).toEqual([401, 201]);
+});
+
+test('cancels an unconfirmed checkout after the session ended', async ({ page, context }) => {
+  await page.route('**/api/orders', route => route.fulfill({ status: 500, json: {} }));
+  const bag = await openBag(page);
+  await bag.getByRole('button', { name: 'Place order' }).click();
+  await expect(bag.getByRole('button', { name: 'Retry checkout' })).toBeEnabled();
+  await context.clearCookies();
+  await bag.getByRole('button', { name: 'Cancel checkout and edit bag' }).click();
+  await fillRegistration(page, `cancel-${Date.now()}-${Math.random()}@example.com`);
+  await bag.getByRole('button', { name: 'Create account', exact: true }).click();
+  await expect(bag.getByRole('button', { name: 'Place order' })).toBeEnabled();
+  await expect(bag.getByRole('button', { name: 'Remove Moss Lounge Chair' })).toBeEnabled();
 });

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { z } from 'zod';
 import type { Product, Order } from '../shared/types.js';
 import { api, ApiError } from './api.js';
 import { quantityOf, restoreCart, setQuantity, summarize, type Cart } from './cart.js';
@@ -7,26 +6,10 @@ import { useAccount, type AccountFields } from './useAccount.js';
 
 const cartKey = 'forma.cart.v1';
 const savedKey = 'forma.saved.v1';
-const receiptsKey = 'forma.receipts.v1';
 
 // Storage is shared by every tab, so it is the source of truth for writes.
 // Fall back to this tab's state only when the browser refuses to store data.
 let canStore = true;
-
-// Guest orders only: the receipt index and per-order access tokens. Signing in
-// moves these orders to the account and clears them here.
-const receipt = z.object({
-  id: z.int32().positive(),
-  createdAt: z.iso.datetime(),
-  totalCents: z.int().nonnegative(),
-  accessToken: z.uuid(),
-});
-
-function restoreReceipts(): z.infer<typeof receipt>[] {
-  try {
-    return receipt.array().parse(JSON.parse(read(receiptsKey) ?? '[]'));
-  } catch { return []; }
-}
 
 function read(key: string) {
   try { return localStorage.getItem(key); } catch { return null; }
@@ -43,7 +26,10 @@ function restoreSaved(): number[] {
   } catch { return []; }
 }
 
-interface PlacedOrder { order: Order; accessToken: string | null }
+// What the shopper asked for before they had to register or sign in.
+type CheckoutStep = 'checkout' | 'abandon';
+
+const isSignedOut = (error: unknown) => error instanceof ApiError && error.status === 401;
 
 export function useShop() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -51,10 +37,10 @@ export function useShop() {
   const [catalogError, setCatalogError] = useState(false);
   const [cart, setCart] = useState(() => restoreCart(read(cartKey)));
   const [saved, setSaved] = useState(restoreSaved);
-  const [receipts, setReceipts] = useState(restoreReceipts);
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState('');
   const [placing, setPlacing] = useState(false);
+  const [accountStep, setAccountStep] = useState<CheckoutStep | null>(null);
   const sending = useRef(false);
   const request = useRef<AbortController | undefined>(undefined);
   const summary = summarize(cart, products);
@@ -88,15 +74,10 @@ export function useShop() {
       // An active checkout settles the cart itself.
       if ((key === cartKey || key === null) && !sending.current) setCart(restoreCart(read(cartKey)));
       if (key === savedKey || key === null) setSaved(restoreSaved());
-      if (key === receiptsKey || key === null) {
-        setReceipts(restoreReceipts());
-        // Signing in elsewhere claims these receipts and shares its cookie.
-        void refreshAccount();
-      }
     }
     window.addEventListener('storage', sync);
     return () => window.removeEventListener('storage', sync);
-  }, [refreshAccount]);
+  }, []);
 
   const latestCart = () => canStore ? restoreCart(read(cartKey)) : cart;
 
@@ -123,36 +104,36 @@ export function useShop() {
     save(savedKey, next);
   }
 
-  const latestReceipts = () => canStore ? restoreReceipts() : receipts;
-
-  function updateReceipts(next: typeof receipts) {
-    save(receiptsKey, next);
-    setReceipts(next);
-  }
-
-  // The server sends a token only for guest orders. Accounts already own theirs.
-  function recordOrder({ order: placed, accessToken }: PlacedOrder) {
-    if (accessToken) {
-      const link = receipt.parse({ ...placed, accessToken });
-      updateReceipts([link, ...latestReceipts().filter(item => item.id !== link.id)]);
-    }
+  function recordOrder(placed: Order) {
     updateCart({ items: [] });
     setOrder(placed);
   }
 
   // One tab at a time may settle the shared bag, and only the bag the shopper
   // sees. Another tab may have placed or changed it while this one waited.
-  async function settle(run: () => Promise<void>) {
+  // Only accounts can order, so the bag asks for one first and then resumes.
+  async function settle(step: CheckoutStep, run: () => Promise<void>) {
     if (sending.current) return;
     sending.current = true;
     setPlacing(true);
+    setAccountStep(null);
     setError('');
     try {
       await navigator.locks.request('forma.checkout', async () => {
         const latest = latestCart();
-        if (JSON.stringify(latest) === JSON.stringify(cart)) return run();
-        setCart(latest);
-        setError('Your bag changed in another tab. Check it and My orders before trying again.');
+        if (JSON.stringify(latest) !== JSON.stringify(cart)) {
+          setCart(latest);
+          setError('Your bag changed in another tab. Check it and My orders before trying again.');
+          return;
+        }
+        if (!user && !await refreshAccount()) return setAccountStep(step);
+        try {
+          await run();
+        } catch (e) {
+          if (!isSignedOut(e)) throw e;
+          await refreshAccount();
+          setAccountStep(step);
+        }
       });
     } finally {
       sending.current = false;
@@ -161,8 +142,8 @@ export function useShop() {
   }
 
   async function checkout() {
-    if (!cart.attempt && (!summary.valid || catalogError || loading)) return;
-    await settle(async () => {
+    if (!cart.attempt && (!summary.valid || catalogError || loading)) return setAccountStep(null);
+    await settle('checkout', async () => {
       // Persist the exact request before sending it. Even a page reload after a
       // lost response must reuse the key and original displayed prices.
       const attempt = cart.attempt ?? {
@@ -172,11 +153,17 @@ export function useShop() {
       const items = cart.items.map((item, i) => ({ ...item, expectedPriceCents: attempt.prices[i] }));
       updateCart({ items: cart.items, attempt });
       try {
-        recordOrder(await api<PlacedOrder>('/orders', {
+        const { order: placed } = await api<{ order: Order }>('/orders', {
           method: 'POST', body: { items }, checkoutKey: attempt.key, timeout: 15_000,
-        }));
+        });
+        recordOrder(placed);
         void refresh();
       } catch (e) {
+        if (isSignedOut(e)) {
+          // This request created nothing, but an earlier attempt still might have.
+          updateCart(cart);
+          throw e;
+        }
         if (e instanceof ApiError && [400, 404, 409].includes(e.status)) {
           // The server rejected the order, so the bag can be edited again.
           updateCart({ items: cart.items });
@@ -197,34 +184,28 @@ export function useShop() {
   async function abandon() {
     const { items, attempt } = cart;
     if (!attempt) return;
-    await settle(async () => {
+    await settle('abandon', async () => {
       try {
-        const result = await api<PlacedOrder | { order: null }>('/checkout', {
+        const { order: placed } = await api<{ order: Order | null }>('/checkout', {
           method: 'DELETE', checkoutKey: attempt.key, timeout: 15_000,
         });
-        if (result.order) recordOrder(result);
+        if (placed) recordOrder(placed);
         else updateCart({ items });
         void refresh();
-      } catch {
+      } catch (e) {
+        if (isSignedOut(e)) throw e;
         setError('We couldn’t reach the store to cancel this checkout. Please try again.');
       }
     });
   }
 
-  async function enterAccount(path: '/account' | '/session', fields: AccountFields) {
-    const claims = latestReceipts();
-    await enter(path, fields, claims.map(({ id, accessToken }) => ({ id, accessToken })));
-    // Every token sent is now either claimed or no longer valid.
-    updateReceipts(latestReceipts().filter(item => !claims.some(claim => claim.id === item.id)));
-  }
-
   return {
     user, refreshAccount, signOut,
-    register: (fields: AccountFields) => enterAccount('/account', fields),
-    signIn: (fields: AccountFields) => enterAccount('/session', fields),
+    register: (fields: AccountFields) => enter('/account', fields),
+    signIn: (fields: AccountFields) => enter('/session', fields),
     products, refresh, loading, catalogError, saved, toggleSaved,
-    ...summary, items: cart.items, change, checkout, abandon, order, receipts, error, placing,
-    retry: Boolean(cart.attempt), clearReceipt: () => setOrder(null),
+    ...summary, items: cart.items, change, checkout, abandon, order, error, placing, accountStep,
+    retry: Boolean(cart.attempt), leaveCheckout: () => { setOrder(null); setAccountStep(null); },
   };
 }
 

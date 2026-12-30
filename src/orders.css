@@ -81,3 +81,7 @@
   .order-heading h2 { font-size: 22px; }
   footer > a:last-child { margin-left: 0; }
 }
+.checkout-account h2 { font-size: 30px; margin: 26px 0 6px; }
+.checkout-account h2:focus { outline: none; }
+.checkout-account .total { margin-top: 24px; }
+.checkout-account .account-form { margin-top: 24px; }

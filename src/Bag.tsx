@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { ArrowRight, Check, ShoppingBag, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ShoppingBag, Trash2 } from 'lucide-react';
 import { money } from './cart.js';
 import { Stepper } from './Catalog.js';
 import type { Order } from '../shared/types.js';
@@ -7,14 +7,32 @@ import { AccountForm } from './AccountForm.js';
 import { orderNumber } from './Orders.js';
 import type { Shop } from './useShop.js';
 
-function Receipt({ order, shop, track }: { order: Order; shop: Shop; track: () => void }) {
+// Each checkout step replaces the button that led to it. Move focus to the step.
+function StepHeading({ children }: { children: string }) {
   const heading = useRef<HTMLHeadingElement>(null);
-  // The button that placed the order is gone. Move focus to its result.
   useEffect(() => heading.current?.focus(), []);
+  return <h2 ref={heading} tabIndex={-1}>{children}</h2>;
+}
+
+function AccountStep({ shop }: { shop: Shop }) {
+  const ordering = shop.accountStep === 'checkout';
+  return (
+    <div className="drawer-body checkout-account">
+      <button className="minor" onClick={shop.leaveCheckout}><ArrowLeft size={17} /> Back to bag</button>
+      <StepHeading>Create your account</StepHeading>
+      <p className="muted">{ordering ? 'Register or sign in to place your order.' : 'Register or sign in to cancel this checkout.'}</p>
+      {ordering && <div className="spread total"><span>Order total</span><span>{money(shop.subtotal)}</span></div>}
+      <AccountForm shop={shop} next={ordering ? ' and place order' : ''}
+        onDone={() => void (ordering ? shop.checkout() : shop.abandon())} />
+    </div>
+  );
+}
+
+function Receipt({ order, track }: { order: Order; track: () => void }) {
   return (
     <div className="drawer-body receipt">
       <div className="check"><Check size={32} /></div>
-      <h2 ref={heading} tabIndex={-1}>Order placed</h2>
+      <StepHeading>Order placed</StepHeading>
       <p className="muted">{orderNumber(order.id)} · Awaiting payment</p>
       <div className="receipt-lines">
         {order.items.map(item =>
@@ -25,20 +43,14 @@ function Receipt({ order, shop, track }: { order: Order; shop: Shop; track: () =
         )}
         <div className="spread total"><span>Total</span><span>{money(order.totalCents)}</span></div>
       </div>
-      {shop.user ?
-        <button className="primary" onClick={track}>Continue to payment <ArrowRight size={19} /></button> :
-        <section className="account-step" aria-labelledby="account-step">
-          <h3 id="account-step">Create your account</h3>
-          <p className="muted">Register to pay for this order and track its delivery.</p>
-          <AccountForm shop={shop} onDone={track} />
-        </section>}
+      <button className="primary" onClick={track}>Continue to payment <ArrowRight size={19} /></button>
     </div>
   );
 }
 
 export function Bag({ shop, close, track }: { shop: Shop; close: () => void; track: () => void }) {
   const { order, count, subtotal, entries, retry, error, placing } = shop;
-  if (order) return <Receipt order={order} shop={shop} track={track} />;
+  if (order) return <Receipt order={order} track={track} />;
   if (!count) {
     return (
       <div className="empty">
@@ -49,6 +61,7 @@ export function Bag({ shop, close, track }: { shop: Shop; close: () => void; tra
       </div>
     );
   }
+  if (shop.accountStep) return <AccountStep shop={shop} />;
   return (
     <>
       <div className="drawer-body bag-items">
@@ -86,7 +99,7 @@ export function Bag({ shop, close, track }: { shop: Shop; close: () => void; tra
         </button>
         {retry && !placing &&
           <button className="text-action" onClick={() => void shop.abandon()}>Cancel checkout and edit bag</button>}
-        <p className="small muted">Demo checkout · No payment or delivery</p>
+        <p className="small muted">Demo store · No card is charged and nothing is delivered</p>
       </div>
     </>
   );

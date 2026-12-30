@@ -8,16 +8,12 @@ import { transaction } from './transaction.js';
 export const sessionDays = 30;
 
 const email = z.string().trim().toLowerCase().max(254).pipe(z.email());
-// Guest orders in this browser. Each token proves ownership of its order.
-const claims = z.array(z.strictObject({ id: z.int32().positive(), accessToken: z.uuid() })).max(200).default([]);
-
 export const registration = z.strictObject({
   name: z.string().trim().min(1).max(100),
   email,
   password: z.string().min(8).max(128),
-  claims,
 });
-export const credentials = z.strictObject({ email, password: z.string().min(1).max(128), claims });
+export const credentials = z.strictObject({ email, password: z.string().min(1).max(128) });
 
 // One of OWASP's recommended scrypt settings.
 const cost = { N: 2 ** 16, r: 8, p: 2, maxmem: 128 * 2 ** 20 };
@@ -46,18 +42,12 @@ const decoy = hashPassword(randomBytes(16).toString('hex'));
 
 const hashToken = (token: string) => createHash('sha256').update(token).digest();
 
-async function startSession(db: PoolClient, userId: number, orders: z.infer<typeof claims>) {
+async function startSession(db: PoolClient, userId: number) {
   const token = randomBytes(32).toString('base64url');
   await db.query('DELETE FROM sessions WHERE expires_at < now()');
   await db.query(
     'INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(days => $3))',
     [hashToken(token), userId, sessionDays],
-  );
-  await db.query(
-    `UPDATE orders SET user_id = $1
-     FROM jsonb_to_recordset($2::jsonb) AS claim(id integer, "accessToken" uuid)
-     WHERE orders.id = claim.id AND orders.access_token = claim."accessToken" AND orders.user_id IS NULL`,
-    [userId, JSON.stringify(orders)],
   );
   return token;
 }
@@ -71,7 +61,7 @@ export async function register(pool: Pool, input: z.infer<typeof registration>) 
       [input.name, input.email, hash],
     );
     if (!user) throw new ShopError('EMAIL_TAKEN', 'An account with this email already exists. Sign in instead.');
-    const token = await startSession(db, user.id, input.claims);
+    const token = await startSession(db, user.id);
     return { token, user: { name: user.name, email: user.email } };
   });
 }
@@ -82,7 +72,7 @@ export async function signIn(pool: Pool, input: z.infer<typeof credentials>) {
   );
   const matches = await verifyPassword(input.password, found?.password_hash ?? await decoy);
   if (!found || !matches) throw new ShopError('INVALID_CREDENTIALS', 'The email or password is incorrect.');
-  const token = await transaction(pool, db => startSession(db, found.id, input.claims));
+  const token = await transaction(pool, db => startSession(db, found.id));
   return { token, user: { name: found.name, email: found.email } };
 }
 

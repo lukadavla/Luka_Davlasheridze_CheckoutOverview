@@ -133,11 +133,6 @@ function OrderDetail({ shop, id, token, staff, back }: DetailProps) {
         {!order && busy && <p role="status">Loading order…</p>}
         {order && <>
           {statusNote(order) && <p className="muted status-note">{statusNote(order)}</p>}
-          {unpaid && !user &&
-            <section className="account-step" aria-labelledby="pay-step">
-              <h3 id="pay-step">Create your account to pay</h3>
-              <AccountForm shop={shop} />
-            </section>}
           <Timeline order={order} />
           <h3>Items</h3>
           <div className="order-lines">
@@ -158,7 +153,7 @@ function OrderDetail({ shop, id, token, staff, back }: DetailProps) {
             <button className="primary danger" disabled={busy} onClick={() => change('cancelled')}>Confirm cancellation</button>
             <button className="text-action" disabled={busy} onClick={() => setConfirming(false)}>Keep order</button>
           </> : <>
-            {unpaid && user && <>
+            {unpaid && <>
               <button className="primary" disabled={busy} onClick={pay}>Pay {money(order.totalCents)} <ArrowRight size={18} /></button>
               <p className="small muted">Demo payment · No card is charged</p>
             </>}
@@ -172,9 +167,7 @@ function OrderDetail({ shop, id, token, staff, back }: DetailProps) {
   );
 }
 
-type Row = Pick<Order, 'id' | 'createdAt' | 'totalCents'> & { status?: OrderStatus };
-
-function OrderRows({ rows, open }: { rows: Row[]; open: (id: number) => void }) {
+function OrderRows({ rows, open }: { rows: Order[]; open: (id: number) => void }) {
   if (!rows.length) return <div className="empty"><Package size={36} /><h3>No orders yet</h3></div>;
   return rows.map(row => (
     <button key={row.id} className="order-row" onClick={() => open(row.id)}>
@@ -182,7 +175,7 @@ function OrderRows({ rows, open }: { rows: Row[]; open: (id: number) => void }) 
         <strong>{orderNumber(row.id)}</strong>
         <time dateTime={row.createdAt}>{date.format(new Date(row.createdAt))}</time>
       </span>
-      {row.status && <span className={'badge ' + row.status}>{label[row.status]}</span>}
+      <span className={'badge ' + row.status}>{label[row.status]}</span>
       <span>{money(row.totalCents)}</span>
       <ChevronRight size={18} />
     </button>
@@ -281,12 +274,10 @@ export function StaffOrders({ shop }: { shop: Shop }) {
 export function MyOrders({ shop }: { shop: Shop }) {
   const [selected, setSelected] = useState(shop.order?.id);
   const [error, setError] = useState('');
-  const { user, receipts } = shop;
+  const { user } = shop;
 
-  // A guest needs the token kept in this browser. An account needs only its cookie.
-  const token = receipts.find(receipt => receipt.id === selected)?.accessToken;
-  if (selected && (user || token)) {
-    return <OrderDetail shop={shop} id={selected} token={token} staff={false} back={() => setSelected(undefined)} />;
+  if (selected && user) {
+    return <OrderDetail shop={shop} id={selected} staff={false} back={() => setSelected(undefined)} />;
   }
 
   if (user) {
@@ -305,13 +296,9 @@ export function MyOrders({ shop }: { shop: Shop }) {
   }
   return (
     <div className="drawer-body orders">
-      {receipts.length > 0 && <>
-        <p className="muted">Orders placed in this browser</p>
-        <OrderRows rows={receipts} open={setSelected} />
-      </>}
       <section className="account-step" aria-labelledby="sign-in">
         <h3 id="sign-in">Your account</h3>
-        <p className="muted">Sign in to see all of your orders on any device.</p>
+        <p className="muted">Sign in to pay for your orders and track them on any device.</p>
         <AccountForm shop={shop} initial="signIn" />
       </section>
     </div>
