@@ -10,30 +10,31 @@ async function openBag(page: Page) {
   return bag;
 }
 
+// Both device projects share one server, so buy a product with plenty of stock.
 test.beforeEach(async ({ page }) => {
   await signUp(page.request);
   await page.goto('/');
-  await page.getByRole('button', { name: 'Add Moss Lounge Chair to bag' }).click();
+  await page.getByRole('button', { name: 'Add Sol Cup & Saucer to bag' }).click();
 });
 
 test('edits quantities, restores the bag after a refresh and places an order', async ({ page }) => {
   const bag = await openBag(page);
-  await expect(bag).toContainText('$649');
-  await bag.getByRole('button', { name: 'Increase Moss Lounge Chair quantity' }).click();
-  await expect(bag).toContainText(/\$1,?298/);
+  await expect(bag).toContainText('$34.50');
+  await bag.getByRole('button', { name: 'Increase Sol Cup & Saucer quantity' }).click();
+  await expect(bag).toContainText('$69');
   await page.reload();
   await openBag(page);
-  await expect(bag).toContainText(/\$1,?298/);
-  await bag.getByRole('button', { name: 'Decrease Moss Lounge Chair quantity' }).click();
-  await expect(bag).not.toContainText(/\$1,?298/);
+  await expect(bag).toContainText('$69');
+  await bag.getByRole('button', { name: 'Decrease Sol Cup & Saucer quantity' }).click();
+  await expect(bag).not.toContainText('$69');
   await bag.getByRole('button', { name: 'Place order' }).click();
   await expect(page.getByRole('heading', { name: 'Order placed' })).toBeVisible();
 });
 
 test('removes the last item and prevents empty checkout', async ({ page }) => {
   const bag = await openBag(page);
-  await bag.getByRole('button', { name: 'Remove Moss Lounge Chair' }).click();
-  await expect(bag.getByText('Moss Lounge Chair')).toHaveCount(0);
+  await bag.getByRole('button', { name: 'Remove Sol Cup & Saucer' }).click();
+  await expect(bag.getByText('Sol Cup & Saucer')).toHaveCount(0);
   await expect(bag.getByRole('button', { name: 'Place order', disabled: false })).toHaveCount(0);
 });
 
@@ -89,5 +90,5 @@ test('cancels an unconfirmed checkout after the session ended', async ({ page, c
   await fillRegistration(page, `cancel-${Date.now()}-${Math.random()}@example.com`);
   await bag.getByRole('button', { name: 'Create account', exact: true }).click();
   await expect(bag.getByRole('button', { name: 'Place order' })).toBeEnabled();
-  await expect(bag.getByRole('button', { name: 'Remove Moss Lounge Chair' })).toBeEnabled();
+  await expect(bag.getByRole('button', { name: 'Remove Sol Cup & Saucer' })).toBeEnabled();
 });
